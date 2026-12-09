@@ -29,7 +29,13 @@ const dataKey = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').repla
 /** Split "Leave amount empty and tap Next" / "Enter PIN, then tap Confirm" into separate actions. */
 function splitCompound(step) {
   return String(step).split(/\s*(?:,\s*then\s+|;\s*|\s+and then\s+|\s+then\s+|\s+and\s+(?=(?:tap|click|press|enter|type|select|choose|open|verify|check|scroll|swipe|wait|go|navigate|leave)\b))/i)
-    .map((s) => s.trim()).filter(Boolean);
+    .map((s) => s.trim()).filter(Boolean)
+    // "Enter mobile number and PIN" = two fields: one typing step each (each field gets its own value and element)
+    .flatMap((s) => {
+      const m = /^((?:\d+[.)]\s*)?(?:enter|type|input|fill in|fill))\s+(?:the\s+)?(.+?)\s*(?:,\s*|\s+and\s+)(?:the\s+)?([^,]+?)\.?$/i.exec(s);
+      if (!m || /\b(?:in|into|on)\b/i.test(m[3]) || m[2].split(/\s+/).length > 6 || m[3].split(/\s+/).length > 4) return [s];
+      return [`${m[1]} ${m[2]}`, `${m[1]} ${m[3]}`];
+    });
 }
 
 const FILLER = /^(on|the|a|an|to|into|in)\s+/i;
@@ -149,7 +155,11 @@ function valueStep(target, rawValue, data, original, adjective) {
 function findData(data, key) {
   if (!data) return null;
   if (key in data) return { key, value: data[key] };
-  const k = Object.keys(data).find((x) => key.includes(x) || x.includes(key));
+  // closest name first: a saved name inside the field's words ("mobile_number" for "mobile_number_222xxxxxx"),
+  // longest such name; only then a saved name that contains the field's words, shortest first
+  const names = Object.keys(data);
+  const k = names.filter((x) => x && key.includes(x)).sort((a, b) => b.length - a.length)[0]
+    || names.filter((x) => x.includes(key)).sort((a, b) => a.length - b.length)[0];
   return k ? { key: k, value: data[k] } : null;
 }
 
@@ -293,7 +303,8 @@ function analyzeCase(tc, answers = {}, opts = {}) {
   }
 
   // preconditions + login
-  const pre = String(f.preconditions || '').trim();
+  // one line: the generators put this text in a "//" comment, where a second line would become (broken) code
+  const pre = String(f.preconditions || '').trim().replace(/\s*\r?\n\s*/g, ' ');
   const stepLogin = steps.some((s) => s.action === 'login');
   const preconditions = [];
   if (pre) {

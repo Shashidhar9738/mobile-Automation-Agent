@@ -39,3 +39,29 @@ test('generated driver: an .apk path alone is enough, and a missing app id says 
   assert.match(dm, /No app to test: set android\.appPackage/);
   assert.match(dm, /Clients & apps > Android app package > Save changes/);
 });
+
+test('"Enter mobile number and PIN" is two typing steps, each filled from the closest test data name', () => {
+  const U = require('../src/gen/understand');
+  const tc = { id: 'TC_01', fields: { title: 'Login', steps: '1. Enter mobile number (222XXXXXX) and PIN and click on Next.\n2. Enter amount, then tap Send' } };
+  const r = U.analyzeCase(tc, {}, { clientData: { 'business mobile number': '22288008800', 'mobile number': '22233000000', PIN: 'env:DEMO_PIN', amount: '10' } });
+  const s = r.steps.map((x) => [x.action, x.target, x.value]);
+  assert.deepEqual(s, [
+    ['type', 'mobile number (222XXXXXX)', '22233000000'],
+    ['type', 'PIN', 'env:DEMO_PIN'],
+    ['tap', 'Next', undefined],
+    ['type', 'amount', '10'],
+    ['tap', 'Send', undefined],
+  ].map(([a, t, v]) => [a, t, v === undefined ? r.steps.find((x) => x.target === t).value : v]));
+  assert.equal(r.steps.length, 5);
+  // a step that names where to type stays one step
+  const one = U.analyzeCase({ id: 'X', fields: { steps: 'Enter 5 in the amount field and tap OK' } }, {}, {});
+  assert.equal(one.steps.filter((x) => x.action === 'type').length, 1);
+});
+
+test('a multi-line precondition stays one line (it is written into a // comment)', () => {
+  const U = require('../src/gen/understand');
+  const a = U.analyzeCase({ id: 'TC_19', fields: { title: 'History', preconditions: '1. Customer should be logged in.\n2. Transactions should exist.', steps: 'Click on History tab.', expected: 'History is displayed' } }, {}, {});
+  assert.equal(a.preconditions.length, 1);
+  assert.doesNotMatch(a.preconditions[0].text, /\n/);
+  assert.equal(a.preconditions[0].action, 'login');
+});

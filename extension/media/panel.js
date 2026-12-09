@@ -1468,7 +1468,7 @@
     }));
     c.environments = [...document.querySelectorAll('[data-env]')].map((ee) => ({
       name: ee.querySelector(':scope > .row [data-f=name]').value.trim(), notes: ee.querySelector('[data-f=notes]').value.trim(),
-      secrets: Object.fromEntries([...ee.querySelectorAll('[data-secret]')].map((se) => [se.querySelector('[data-f=key]').value.trim(), se.querySelector('[data-f=val]').value.trim()]).filter(([k]) => k)),
+      secrets: Object.fromEntries([...ee.querySelectorAll('[data-secret]')].map((se) => [se.querySelector('[data-f=key]').value.trim(), se.querySelector('[data-f=val]').value.trim().replace(/^env:\s*env:/i, 'env:')]).filter(([k]) => k)),
     }));
     return c;
   }
@@ -1848,6 +1848,13 @@
     if (g) { g.checked ? S.gen.sel.add(g.dataset.gsel) : S.gen.sel.delete(g.dataset.gsel); render(); return; }
     const cb = ev.target.closest('[data-sel]'); if (!cb) return;
     S.sel = S.sel || new Set(); cb.checked ? S.sel.add(cb.dataset.sel) : S.sel.delete(cb.dataset.sel); render();
+  });
+  // a new secret row starts as SECRET_n = env: — clicking the name selects it (typing replaces it), clicking the
+  // reference puts the cursor after "env:" (typing the variable name completes it)
+  document.addEventListener('focusin', (ev) => {
+    const t = ev.target; if (!t || !t.closest || !t.closest('[data-secret]')) return;
+    if (t.dataset.f === 'key' && /^SECRET_\d+$/.test(t.value)) setTimeout(() => t.select(), 0);
+    if (t.dataset.f === 'val' && t.value === 'env:') setTimeout(() => t.setSelectionRange(4, 4), 0);
   });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.id === 'finderQuery') { const b = document.querySelector('[data-act="finderSearch"]'); if (b) b.click(); } });
   document.addEventListener('input', (ev) => {

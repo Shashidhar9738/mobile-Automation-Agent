@@ -12,7 +12,7 @@
     <br/><br/>Needs <b>Node.js 18+</b> on the computer. GitHub Copilot Chat in IntelliJ can use the agent's tools; the
     in-panel AI steps need the VS Code version.
   ]]></description>
-  <change-notes><![CDATA[Agent-created projects get the app id filled in once it is known, so they also run straight from the IDE; clearer message when no app is set.]]></change-notes>
+  <change-notes><![CDATA["Enter mobile number and PIN" becomes two steps filled from test data; multi-line preconditions no longer break compiling; easier secret rows; app id filled into agent-created projects.]]></change-notes>
   <depends>com.intellij.modules.platform</depends>
 
   <extensions defaultExtensionNs="com.intellij">
