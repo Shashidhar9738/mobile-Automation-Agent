@@ -12,7 +12,7 @@ function activate(context) {
     vscode.commands.registerCommand('mobileAgent.uploadFramework', () => panel.show('framework')),
     vscode.commands.registerCommand('mobileAgent.copilotSelfTest', () => selfTest(panel)),
   );
-  // vscode://shashidhar-yadala.mobile-automation-agent/open[?section=import] opens the panel;
+  // vscode://ShashidharYadala.mobile-automation-agent/open[?section=import] opens the panel;
   // .../copilot-selftest runs the same Copilot self-test as the command (made-up data only)
   if (vscode.window.registerUriHandler) {
     context.subscriptions.push(vscode.window.registerUriHandler({ handleUri(uri) {
