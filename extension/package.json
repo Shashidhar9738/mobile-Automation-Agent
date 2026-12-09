@@ -10,6 +10,14 @@
   "version": "0.10.9",
   "publisher": "shashidhar-yadala",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Shashidhar9738/mobile-Automation-Agent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Shashidhar9738/mobile-Automation-Agent/issues"
+  },
+  "homepage": "https://github.com/Shashidhar9738/mobile-Automation-Agent#readme",
   "engines": {
     "vscode": "^1.101.0",
     "node": ">=18"
