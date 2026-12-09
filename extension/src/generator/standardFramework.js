@@ -107,6 +107,8 @@ function generateStandardFramework(o) {
       '# android.udid=  (set to pick one of several connected devices)',
       '# android.app=   (path to an .apk to install before testing)',
       'android.autoGrantPermissions=true',
+      '# how long to wait for the app to start (seconds; apps with a splash screen can be slow on an emulator)',
+      'android.appWaitSeconds=60',
       '',
       '# iOS (needs a Mac)',
       `ios.bundleId=${propEsc(app.iosBundleId || '')}`,
@@ -377,6 +379,10 @@ public final class DriverManager {
         if (!activity.isEmpty()) {
             options.setAppActivity(activity);
         }
+        // apps with a splash screen can take long to start (and then move on to another screen): wait for any of the
+        // app's screens, up to android.appWaitSeconds (Appium's own default of 20 s is too short on a busy emulator)
+        options.setAppWaitActivity(Config.get("android.appWaitActivity", "*"));
+        options.setAppWaitDuration(Duration.ofSeconds(Config.getInt("android.appWaitSeconds", 60)));
         String udid = Config.get("android.udid", "");
         if (!udid.isEmpty()) {
             options.setUdid(udid);

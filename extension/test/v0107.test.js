@@ -65,3 +65,11 @@ test('a multi-line precondition stays one line (it is written into a // comment)
   assert.doesNotMatch(a.preconditions[0].text, /\n/);
   assert.equal(a.preconditions[0].action, 'login');
 });
+
+test('generated driver waits for slow-starting apps (splash screens) and the setting is in the env file', () => {
+  const g = SF.generateStandardFramework({ clientId: 'demo', clientName: 'Demo', app: { androidPackage: 'com.demo' }, environments: [{ name: 'uat', secrets: {} }] });
+  const dm = g.files.find((f) => /DriverManager\.java$/.test(f.path)).content;
+  assert.match(dm, /setAppWaitActivity\(Config\.get\("android\.appWaitActivity", "\*"\)\)/);
+  assert.match(dm, /setAppWaitDuration\(Duration\.ofSeconds\(Config\.getInt\("android\.appWaitSeconds", 60\)\)\)/);
+  assert.match(g.files.find((f) => /config\/uat\.properties$/.test(f.path)).content, /^android\.appWaitSeconds=60$/m);
+});
