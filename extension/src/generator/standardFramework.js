@@ -370,7 +370,6 @@ public final class DriverManager {
     private static UiAutomator2Options androidOptions() {
         UiAutomator2Options options = new UiAutomator2Options()
             .setDeviceName(Config.get("android.deviceName", "Android"))
-            .setAppPackage(Config.get("android.appPackage"))
             .setAutoGrantPermissions(Config.getBoolean("android.autoGrantPermissions", true))
             .setNoReset(Config.getBoolean("app.noReset", false))
             .setNewCommandTimeout(Duration.ofSeconds(Config.getInt("appium.newCommandTimeout", 120)));
@@ -385,6 +384,14 @@ public final class DriverManager {
         String app = Config.get("android.app", "");
         if (!app.isEmpty()) {
             options.setApp(app);
+        }
+        String appPackage = Config.get("android.appPackage", "");
+        if (!appPackage.isEmpty()) {
+            options.setAppPackage(appPackage);
+        } else if (app.isEmpty()) {
+            throw new IllegalStateException("No app to test: set android.appPackage (for example com.company.app) in"
+                + " src/test/resources/config/" + Config.get("env", "") + ".properties, or android.app=<path to the .apk>."
+                + " In the Mobile Automation Agent: Clients & apps > Android app package > Save changes fills it in.");
         }
         return options;
     }

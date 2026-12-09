@@ -213,6 +213,7 @@ Panel.prototype.handlers = {
     const next = { ...current, name: client.name, projects: client.projects || [], environments: client.environments || [],
       locatorForge: { ...current.locatorForge, ...(client.locatorForge || {}) }, ai: { ...current.ai, ...(client.ai || {}), allowScreenshots: !!(current.ai && current.ai.allowScreenshots), screenshotConsent: (current.ai || {}).screenshotConsent || null } };
     this.store.save(next);
+    this.fillAppIdInProject(next.id);
     return this.state();
   },
 
@@ -727,6 +728,32 @@ function looksLikeProject(root) {
   return false;
 }
 /** The active client's case folder; a plain message when no client is chosen (MAA-017). */
+/**
+ * An agent-created project whose settings files were written before the app id was known has an empty
+ * android.appPackage / ios.bundleId, and fails when run straight from the IDE. Once the id is known (saved in
+ * Clients & apps, or read from an installed .apk) fill the empty lines in; values a person typed are never changed.
+ */
+Panel.prototype.fillAppIdInProject = function fillAppIdInProject(clientId) {
+  try {
+    const c = this.store.get(clientId); const fw = (c && c.framework) || {};
+    const profile = this.store.readJson(clientId, 'framework-profile.json') || {};
+    if (!fw.path || profile.source !== 'generated') return [];
+    const app = ((c.projects || [])[0] || {}).apps ? (c.projects[0].apps[0] || {}) : {};
+    const want = { 'android.appPackage': app.androidPackage, 'android.appActivity': app.androidActivity, 'ios.bundleId': app.iosBundleId };
+    const dir = path.join(fw.path, 'src', 'test', 'resources', 'config'); const changed = [];
+    for (const file of (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((x) => /\.properties$/.test(x))) {
+      const p = path.join(dir, file); const before = fs.readFileSync(p, 'utf8');
+      const after = before.split(/(\r?\n)/).map((line) => {
+        const m = /^(\s*)([\w.]+)(\s*=)[ \t]*$/.exec(line);
+        const v = m && want[m[2]];
+        return v && /^[\w.$]+$/.test(String(v)) ? m[1] + m[2] + m[3] + v : line;
+      }).join('');
+      if (after !== before) { fs.writeFileSync(p, after); changed.push(file); }
+    }
+    return changed;
+  } catch { return []; }
+};
+
 Panel.prototype.caseDir = function caseDir() {
   const id = this.activeId(); if (!id) throw new Error('Create or choose a client first.');
   return this.store.dir(id);
@@ -2078,6 +2105,7 @@ Object.assign(Panel.prototype.handlers, {
     const c = this.store.get(ctx.id);
     const app = c.projects && c.projects[0] && c.projects[0].apps && c.projects[0].apps[0];
     if (app && !app.androidPackage) { app.androidPackage = r.package; this.store.save(c); }
+    this.fillAppIdInProject(ctx.id);
     return { ...r, device, file: f, apps: APPINSTALL.listApps(appsDir) };
   },
 
