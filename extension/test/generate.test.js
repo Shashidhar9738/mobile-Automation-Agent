@@ -234,7 +234,7 @@ test('test data merge keeps existing values and reports conflicts', () => {
   const m = C.mergeTestData('# data\nA.amount=100\n', { 'A.amount': '200', 'B.amount': '5', 'C.pin': null });
   assert.match(m.text, /A\.amount=100/);
   assert.match(m.text, /B\.amount=5/);
-  assert.match(m.text, /# C\.pin=.*needed/);
+  assert.match(m.text, /# NEEDED \(secret\): write env:NAME.*\nC\.pin=\n/);   // 0.10.15: a real, empty key to fill in
   assert.deepEqual(m.conflicts, [{ key: 'A.amount', kept: '100', new: '200' }]);
 });
 

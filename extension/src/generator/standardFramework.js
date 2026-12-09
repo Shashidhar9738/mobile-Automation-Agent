@@ -1107,7 +1107,11 @@ public final class TestData {
         if (value == null) {
             throw new IllegalStateException("Test data '" + key + "' is missing in src/test/resources/" + FILE + ".");
         }
-        return Config.resolve(key, value);
+        if (value.trim().isEmpty()) {
+            throw new IllegalStateException("Test data '" + key + "' is empty in src/test/resources/" + FILE
+                + ": fill it in (secrets as env:NAME), or pass -D" + key + "=value.");
+        }
+        return Config.resolve(key, value.trim());
     }
 }
 `;

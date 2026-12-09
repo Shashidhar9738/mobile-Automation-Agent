@@ -1360,6 +1360,8 @@ Object.assign(Panel.prototype.handlers, {
     fs.mkdirSync(path.dirname(tdPath), { recursive: true });
     const merged = CG.mergeTestData(fs.existsSync(tdPath) ? fs.readFileSync(tdPath, 'utf8') : '', p.gen.testData);
     fs.writeFileSync(tdPath, merged.text);
+    // 0.10.15: also every key the project's other tests read, so all of them can be filled in in that one file
+    if (fs.existsSync(path.join(p.root, '.mobile-agent', 'framework.json'))) CG.syncTestDataKeys(p.root);
     let compile = { ran: false };
     const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() });
     if (d.paths.maven) {
@@ -1427,7 +1429,16 @@ Object.assign(Panel.prototype.handlers, {
     const running = [...runManager.active.keys()].find((id) => id.startsWith(`${ctx.id}/`));
     // 0.10.14: drafts can run on request in projects the agent made (it adds core/RunDrafts.java when needed) or that already have the hook
     const draftsRunnable = fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json')) || (() => { try { return /\.RunDrafts\s*$/m.test(fs.readFileSync(path.join(fw.path, ...RUN_DRAFTS_SERVICE.split('/')), 'utf8')); } catch { return false; } })();
-    return { framework: fw.path, generated, draftsRunnable, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
+    // 0.10.15: test data still to fill in (agent-made projects): the keys are created in testdata.properties, the values are the person's
+    let testData = null;
+    if (fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json'))) {
+      try {
+        const td = CG.syncTestDataKeys(fw.path); const lines = fs.readFileSync(td.file, 'utf8').split(/\r?\n/);
+        const empty = lines.map((l, i) => ({ m: /^\s*([^#!\s][^=:]*?)\s*[=:]\s*$/.exec(l), line: i + 1 })).filter((x) => x.m).map((x) => ({ key: x.m[1], line: x.line }));
+        testData = { file: path.relative(fw.path, td.file).replace(/\\/g, '/'), empty, added: td.added };
+      } catch { /* not readable */ }
+    }
+    return { framework: fw.path, generated, draftsRunnable, testData, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
       cloud: await this.cloudSummary(ctx.id),
       tunnel: LTTUNNEL.tunnelInfo(fw.path, { generated, toolsDir: this.toolsDir(), clientId: ctx.id }),
       maven: !!d.paths.maven, environments: (ctx.client.environments || []).map((e) => e.name).filter(Boolean), automated: draftsRunnable ? automated : automated.filter((a) => !a.draft),
@@ -1472,6 +1483,10 @@ Object.assign(Panel.prototype.handlers, {
           runSuiteFile = copyRel;
         }
       }
+    }
+    // 0.10.15: agent-made project — every test data key the tests read exists in testdata.properties (empty ones are listed to fill in)
+    if (profile.source === 'generated' || fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json'))) {
+      try { const td = CG.syncTestDataKeys(fw.path); if (td.added.length) vscode.window.showInformationMessage(`Added ${td.added.length} test data key(s) to testdata.properties to fill in: ${td.added.slice(0, 6).join(', ')}${td.added.length > 6 ? ' …' : ''}`); } catch { /* the run goes on */ }
     }
     // 0.10.14: switched-off tests (DRAFT, @Test(enabled = false)) that were chosen run on request, through the RunDrafts hook — their code is not changed
     let draftsChosen = [];

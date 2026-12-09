@@ -1290,7 +1290,11 @@
         <div class="table-wrap" data-css="max-height:420px;overflow:auto"><table class="small">${rows || '<tr><td class="muted">No test matches the search.</td></tr>'}</table></div>
         <p class="muted small">▷ runs that test (or class) straight away with the settings below. Tick several and press <b>Run now</b> to run them together.</p>`;
     };
-    const what = `<div class="card"><h3>1. What to run</h3>
+    // 0.10.15: test data keys are created in testdata.properties by the agent; the values still empty are listed to fill in
+    const TD = P.testData; const tdEmpty = TD ? TD.empty : [];
+    const tdNote = tdEmpty.length ? `<div class="help small"><b>Test data to fill in:</b> ${tdEmpty.length} value(s) are still empty in <code>${esc(TD.file)}</code> — ${tdEmpty.slice(0, 8).map((x) => `<code>${esc(x.key)}</code>`).join(', ')}${tdEmpty.length > 8 ? ` +${tdEmpty.length - 8} more` : ''}. Tests that read an empty value stop with "fill it in". Secrets (PIN, password, OTP): write <code>env:NAME</code> and set that environment variable — never the value itself.
+      <button class="btn secondary" data-act="runOpenTest" data-file="${esc(TD.file)}" data-line="${tdEmpty[0].line}">Open ${esc(TD.file.split('/').pop())} ↗</button></div>` : '';
+    const what = `<div class="card"><h3>1. What to run</h3>${tdNote}
       <div class="row">${tab('suite', `Suite (XML) · ${P.suites.length}`)}${tab('tests', `Individual tests · ${nTests}`)}${P.automated.length ? tab('cases', `Test cases by ID · ${P.automated.length}`) : ''}</div>
       ${R.mode === 'suite' ? suitePart() : R.mode === 'tests' ? testsPart() : R.mode === 'cases' ? (P.automated.length ? `<div class="row"><button class="btn link" data-act="runSelAll">select all</button><button class="btn link" data-act="runSelNone">clear</button></div>
         ${categoryChips(P.categories, S.runCat || '', 'runCat')}

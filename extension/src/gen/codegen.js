@@ -478,22 +478,59 @@ ${all}
   return { files, testData, cases: casesOut, unresolved, fingerprints };
 }
 
-/** Merge new test data into an existing testdata.properties text. Existing values are never changed. */
+/** A key whose value is a secret: it is written as env:NAME, never as the value. */
+const SECRET_KEY = /(^|[._])(pin|secret|password|passcode|mpin|otp)/i;
+const neededComment = (k) => (SECRET_KEY.test(k)
+  ? '# NEEDED (secret): write env:NAME, e.g. env:APP_PIN, and set that environment variable on the computer that runs the tests — never the value itself'
+  : '# NEEDED: fill in the value (or answer the question in the agent and generate again)');
+/** The commented-out "needed" lines written before 0.10.15 (each generation repeated them). */
+const OLD_NEEDED = /^\s*#\s*(\S+?)=\s*<- needed: answer the question in the agent\s*$/;
+
+/**
+ * Merge new test data into an existing testdata.properties text. Existing values are never changed.
+ * 0.10.15: a value nobody has given yet is written as a real, empty key (with a NEEDED comment) so it can be filled in
+ * here; old commented-out "needed" lines are replaced by that one key (they were repeated by every generation).
+ */
 function mergeTestData(existingText, entries) {
   const existing = {}; const conflicts = []; const added = [];
+  const oldNeeded = [];
+  const kept = [];
   for (const line of String(existingText || '').split(/\r?\n/)) {
+    const old = OLD_NEEDED.exec(line);
+    if (old) { oldNeeded.push(old[1].replace(/\\(.)/g, '$1')); continue; }
+    kept.push(line);
     const m = /^\s*([^#!\s][^=:]*?)\s*[=:]\s*(.*)$/.exec(line);
     if (m) existing[m[1].replace(/\\(.)/g, '$1')] = m[2];
   }
-  let out = String(existingText || '').replace(/\s*$/, '\n');
-  for (const [k, v] of Object.entries(entries)) {
+  const all = { ...Object.fromEntries(oldNeeded.map((k) => [k, null])), ...entries };
+  let out = kept.join('\n').replace(/\s*$/, '\n');
+  for (const [k, v] of Object.entries(all)) {
     // a value the person filled in is never replaced
     if (k in existing) { if (v !== null && !isFillIn(v) && existing[k] !== propVal(v)) conflicts.push({ key: k, kept: existing[k], new: v }); continue; }
-    if (isFillIn(v)) { out += `# FILL IN: ${v.slice(FILL_MARK.length).replace(/[\r\n]+/g, ' ')}\n${propKey(k)}=\n`; added.push(k); continue; }
-    out += v === null ? `# ${propKey(k)}=   <- needed: answer the question in the agent\n` : `${propKey(k)}=${propVal(v)}\n`;
+    if (isFillIn(v)) out += `# FILL IN: ${v.slice(FILL_MARK.length).replace(/[\r\n]+/g, ' ')}\n${propKey(k)}=\n`;
+    else if (v === null) out += `${neededComment(k)}\n${propKey(k)}=\n`;
+    else out += `${propKey(k)}=${propVal(v)}\n`;
+    existing[k] = v === null || isFillIn(v) ? '' : propVal(v);
     added.push(k);
   }
   return { text: out, added, conflicts };
+}
+
+/**
+ * 0.10.15: every key the project's tests read with TestData.get("…") / RequiredData.require("…") exists in
+ * src/test/resources/testdata/testdata.properties (empty with a NEEDED comment when nobody has given it yet), so the
+ * person can fill the values in that file. Values already there are never changed. Returns the keys added.
+ */
+function syncTestDataKeys(root) {
+  const fs = require('fs'); const path = require('path');
+  const keys = new Set();
+  const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.java')) { const t = fs.readFileSync(p, 'utf8'); for (const m of t.matchAll(/\b(?:TestData\.get|RequiredData\.require)\s*\(([^)]*)\)/g)) for (const s of m[1].matchAll(/"((?:[^"\\]|\\.)+)"/g)) keys.add(s[1]); } } };
+  walk(path.join(root, 'src', 'test', 'java'));
+  const file = path.join(root, 'src', 'test', 'resources', 'testdata', 'testdata.properties');
+  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const r = mergeTestData(before || '# Test data used by the tests, one key per value: <TEST_CASE_ID>.<name>=value\n# Secrets are never written here: use env:NAME and set the environment variable NAME.\n', Object.fromEntries([...keys].sort().map((k) => [k, null])));
+  if (r.text !== before) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, r.text); }
+  return { file, added: r.added, changed: r.text !== before };
 }
 
 /**
@@ -606,4 +643,4 @@ function removeStaleGenerated(root, keep, isGeneratedCode) {
   return removed;
 }
 
-module.exports = { javaRootFor, resetGenerated, tapElementFor, screenTarget, knownScreen, screenProof, makeNavigator, generatedFiles, agentOwnedFiles, removeStaleGenerated, BEFORE_LOGIN, behindLogin, elementFor, needsImplicitLogin, isToggle, FILL_IN, fillIn, generateScripts, findLoginElements, mergeTestData, writeGenerated, pascal, camel, constName, javaStr, sameScreen };
+module.exports = { javaRootFor, resetGenerated, tapElementFor, screenTarget, knownScreen, screenProof, makeNavigator, generatedFiles, agentOwnedFiles, removeStaleGenerated, BEFORE_LOGIN, behindLogin, elementFor, needsImplicitLogin, isToggle, FILL_IN, fillIn, generateScripts, findLoginElements, mergeTestData, syncTestDataKeys, writeGenerated, pascal, camel, constName, javaStr, sameScreen };
