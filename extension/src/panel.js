@@ -1398,10 +1398,10 @@ Object.assign(Panel.prototype.handlers, {
       .filter((x) => x.s.state === 'ready')
       .map(({ c, s }) => ({ key: c.key, id: c.id, categories: CATS.categoriesOf({ type: c.fields.type || c.fields.polarity || '', suites: Object.values(db.suites || {}).filter((x) => x.keys.includes(c.key)).map((x) => x.name) }), title: c.fields.title || c.fields.description || '', testClass: (map[c.key] && map[c.key].testClass && String(map[c.key].testClass).split('.').pop() === s.cls ? map[c.key].testClass : pkgOf(s.rel, s.cls)), method: s.method }));
     // D83: every @Test method in the project (team tests too), with the test case it automates when the agent knows it
-    const byMethod = {}; for (const [k, m] of Object.entries(map)) if (m && m.testClass && db.cases[k]) byMethod[`${m.testClass}#${m.method}`] = { id: db.cases[k].id, title: db.cases[k].fields.title || db.cases[k].fields.description || '' };
+    const byMethod = {}; for (const [k, m] of Object.entries(map)) if (m && m.testClass && db.cases[k]) byMethod[`${m.testClass}#${m.method}`] = { key: k, id: db.cases[k].id, title: db.cases[k].fields.title || db.cases[k].fields.description || '' };
     // otherwise a test case ID written in the test's description ("TC_09: …", as generated and many team tests do)
     const ids = Object.values(db.cases).filter((c) => c.id).sort((a, b) => String(b.id).length - String(a.id).length);
-    const fromText = (txt) => { const c = txt && ids.find((x) => new RegExp(`(^|[^\\w-])${String(x.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(txt)); return c ? { id: c.id, title: c.fields.title || c.fields.description || '' } : null; };
+    const fromText = (txt) => { const c = txt && ids.find((x) => new RegExp(`(^|[^\\w-])${String(x.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(txt)); return c ? { key: c.key, id: c.id, title: c.fields.title || c.fields.description || '' } : null; };
     const projectTests = RUN.discoverTests(fw.path).map((c) => ({ ...c, methods: c.methods.map((m) => ({ ...m, tc: byMethod[`${c.cls}#${m.name}`] || fromText(m.description) })) }));
     const running = [...runManager.active.keys()].find((id) => id.startsWith(`${ctx.id}/`));
     return { framework: fw.path, generated, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
@@ -1913,6 +1913,16 @@ Object.assign(Panel.prototype.handlers, {
     if (/\.(png|jpe?g)$/i.test(p)) return { image: `data:image/${/png$/i.test(p) ? 'png' : 'jpeg'};base64,${fs.readFileSync(p).toString('base64')}` };
     await vscode.env.openExternal(vscode.Uri.file(p));
     return { opened: true };
+  },
+
+  /** Open a test of the run plan's project at its line (the Individual tests list). */
+  async runOpenTest({ file, line }) {
+    const fw = this.genCtx().client.framework; if (!fw || !fs.existsSync(fw.path)) throw new Error('No project is connected.');
+    const root = path.resolve(fw.path); const f = path.resolve(root, String(file));
+    if (!f.startsWith(root + path.sep) || !fs.existsSync(f)) throw new Error('File not found in the project.');
+    const pos = new vscode.Position(Math.max(0, (Number(line) || 1) - 1), 0);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(f), { preview: false, selection: new vscode.Range(pos, pos) });
+    return { file: path.relative(root, f), line: Number(line) || 1 };
   },
 
   /** D82: open the run's own HTML report in the browser (made now for runs from before 0.10.10). */

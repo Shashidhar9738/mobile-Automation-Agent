@@ -106,11 +106,21 @@ function discoverTests(root) {
     if (/\babstract\s+class\b/.test(code)) continue;
     const pkg = (/^\s*package\s+([\w.]+)\s*;/m.exec(code) || [])[1] || '';
     const cls = (/\bclass\s+(\w+)/.exec(code) || [])[1]; if (!cls) continue;
+    // why a generated test is a DRAFT: the "- …" lines of the Javadoc right above it
+    const why = {};
+    for (const j of t.matchAll(/\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*@Test\b[^]*?\bvoid\s+(\w+)\s*\(/g)) {
+      if (!/\bDRAFT\b/.test(j[1])) continue;
+      why[j[2]] = j[1].split(/\r?\n/).map((l) => /^\s*\*\s*-\s+(.+?)\s*$/.exec(l)).filter(Boolean).map((x) => x[1]);
+    }
+    const lineOf = (name) => { const i = t.search(new RegExp(`\\bvoid\\s+${name}\\s*\\(`)); return i < 0 ? 1 : t.slice(0, i).split('\n').length; };
     const methods = [];
     const re = /@Test\b(\s*\((?:[^()"]|"(?:[^"\\]|\\.)*"|\([^()]*\))*\))?((?:\s*@[\w.]+(?:\s*\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))?)*)\s*(?:public\s+|protected\s+)?(?:final\s+)?void\s+(\w+)\s*\(/g;
     for (const m of code.matchAll(re)) {
       const a = m[1] || '';
-      methods.push({ name: m[3], description: (/description\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(a) || [])[1] || '', enabled: !/enabled\s*=\s*false/.test(a) });
+      const description = (/description\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(a) || [])[1] || '';
+      const enabled = !/enabled\s*=\s*false/.test(a);
+      const draft = !enabled && (/^\s*DRAFT\b/.test(description) || !!why[m[3]]);
+      methods.push({ name: m[3], description, enabled, draft, reasons: draft ? why[m[3]] || [] : [], line: lineOf(m[3]) });
     }
     if (methods.length) out.push({ cls: pkg ? `${pkg}.${cls}` : cls, file: rel(root, f), methods });
   }

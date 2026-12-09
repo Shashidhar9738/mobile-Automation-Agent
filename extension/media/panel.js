@@ -1257,16 +1257,32 @@
     const testsPart = () => {
       if (!PT.length) return '<p class="muted small">No @Test methods found in the project.</p>';
       const hit = (c, m) => !q || `${c.cls} ${m.name} ${m.description} ${(m.tc && `${m.tc.id} ${m.tc.title}`) || ''}`.toLowerCase().includes(q);
+      const short = (c) => c.split('.').pop();
+      // only tests that can run get a tick box and ▷; drafts and switched-off tests are listed apart, with the reason
       const rows = PT.map((c) => {
-        const ms = c.methods.filter((m) => hit(c, m)); if (!ms.length) return '';
-        const runnable = ms.filter((m) => m.enabled); const allOn = runnable.length && runnable.every((m) => R.tsel.has(`${c.cls}#${m.name}`));
-        return `<tr class="sel"><td><input type="checkbox" data-rcls="${esc(c.cls)}" ${allOn ? 'checked' : ''} ${runnable.length ? '' : 'disabled'}></td><td>${runnable.length ? play('class', c.cls, `Run every test in ${c.cls.split('.').pop()}`) : ''}</td><td colspan="2"><b>${esc(c.cls.split('.').pop())}</b> <span class="muted">${esc(c.cls.split('.').slice(0, -1).join('.'))} · ${c.methods.length} test(s)</span></td></tr>`
-          + ms.map((m) => { const k = `${c.cls}#${m.name}`; return `<tr><td data-css="padding-left:18px"><input type="checkbox" data-rtest="${esc(k)}" ${R.tsel.has(k) ? 'checked' : ''} ${m.enabled ? '' : 'disabled'}></td><td>${m.enabled ? play('test', k, `Run only ${m.name}`) : ''}</td>
-            <td><code>${esc(m.name)}</code>${m.enabled ? '' : ' <span class="badge warn">switched off (enabled = false)</span>'}</td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${esc((m.description || (m.tc && m.tc.title) || '').slice(0, 90))}</span></td></tr>`; }).join('');
+        const ms = c.methods.filter((m) => m.enabled && hit(c, m)); if (!ms.length) return '';
+        const allOn = ms.every((m) => R.tsel.has(`${c.cls}#${m.name}`));
+        return `<tr class="sel"><td><input type="checkbox" data-rcls="${esc(c.cls)}" ${allOn ? 'checked' : ''} title="Tick every ready test of this class"></td><td>${play('class', c.cls, `Run every ready test in ${short(c.cls)}`)}</td><td colspan="2"><b>${esc(short(c.cls))}</b> <span class="muted">${esc(c.cls.split('.').slice(0, -1).join('.'))} · ${ms.length} ready</span></td></tr>`
+          + ms.map((m) => { const k = `${c.cls}#${m.name}`; return `<tr><td data-css="padding-left:18px"><input type="checkbox" data-rtest="${esc(k)}" ${R.tsel.has(k) ? 'checked' : ''}></td><td>${play('test', k, `Run only ${m.name}`)}</td>
+            <td><code>${esc(m.name)}</code></td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${esc((m.description || (m.tc && m.tc.title) || '').slice(0, 90))}</span></td></tr>`; }).join('');
       }).join('');
-      return `<div class="row"><input type="text" id="runQ" placeholder="Search tests: class, method, test case ID…" value="${esc(S.runQ || '')}" data-css="flex:1;max-width:420px"><button class="btn link" data-act="runTestsNone">clear</button><span class="muted small">${R.tsel.size} chosen · ${nTests} test(s) in ${PT.length} class(es)</span></div>
-        <div class="table-wrap" data-css="max-height:340px;overflow:auto"><table class="small">${rows || '<tr><td class="muted">No test matches the search.</td></tr>'}</table></div>
-        <p class="muted small">▷ runs that test (or class) straight away with the settings below. Tick several and press <b>Run now</b> to run them together.</p>`;
+      const off = PT.flatMap((c) => c.methods.filter((m) => !m.enabled && hit(c, m)).map((m) => ({ c, m })));
+      const drafts = off.filter((x) => x.m.draft); const switched = off.filter((x) => !x.m.draft);
+      const nReady = PT.reduce((n, c) => n + c.methods.filter((m) => m.enabled).length, 0);
+      const nDraft = PT.reduce((n, c) => n + c.methods.filter((m) => !m.enabled && m.draft).length, 0);
+      const offRow = ({ c, m }) => { const rs = m.reasons || []; return `<tr><td>${m.draft ? '<span class="badge warn">Draft</span>' : '<span class="badge">Switched off</span>'}</td>
+        <td>${m.tc ? `<b>${esc(m.tc.id)}</b><br>` : ''}<code>${esc(short(c.cls))}.${esc(m.name)}</code></td>
+        <td class="small">${rs.length ? `<span title="${esc(rs.join('\n'))}">${rs.slice(0, 2).map(esc).join('; ')}${rs.length > 2 ? ` <span class="muted">+${rs.length - 2} more</span>` : ''}</span>` : `<span class="muted">${m.draft ? 'open points are listed in the script' : '@Test(enabled = false) in the code'}</span>`}</td>
+        <td><button class="btn link" data-act="runOpenTest" data-file="${esc(c.file)}" data-line="${m.line || 1}">Open script ↗</button>${m.tc && m.tc.key ? ` <button class="btn link" data-act="runOpenCase" data-key="${esc(m.tc.key)}">Test case</button>` : ''}</td></tr>`; };
+      return `<div class="row"><input type="text" id="runQ" placeholder="Search tests: class, method, test case ID…" value="${esc(S.runQ || '')}" data-css="flex:1;max-width:420px"><button class="btn link" data-act="runTestsNone">clear</button><span class="muted small">${R.tsel.size} chosen · <b>${nReady}</b> ready to run${nDraft ? ` · ${nDraft} draft` : ''}${nTests - nReady - nDraft ? ` · ${nTests - nReady - nDraft} switched off` : ''}</span></div>
+        <p class="small"><b>Ready to run</b></p>
+        ${rows ? `<div class="table-wrap" data-css="max-height:300px;overflow:auto"><table class="small">${rows}</table></div>
+        <p class="muted small">▷ runs that test (or class) straight away with the settings below. Tick several and press <b>Run now</b> to run them together.</p>`
+          : `<p class="muted small">${q ? 'No ready test matches the search.' : 'No test is ready to run yet.'}</p>`}
+        ${off.length ? `<details id="runDrafts" ${S.runDraftsOpen || q || !rows ? 'open' : ''}><summary><b>${drafts.length} draft script(s)${switched.length ? ` and ${switched.length} switched-off test(s)` : ''} — cannot run yet</b></summary>
+          <div class="help small">${drafts.length ? `A <b>draft</b> is a script the agent wrote but switched off (<code>@Test(enabled = false)</code>) because something was missing: usually a screen of the app that was not captured yet, so its buttons and fields have no locator, or test data / a check that is not clear. TestNG skips switched-off tests, so they cannot be ticked or run.<br>
+            <b>To make them runnable:</b> capture the missing screens (<button class="btn link" data-go="screen">Capture screens</button>; screens behind a VPN need the VPN switched on while capturing), answer the open points, then generate again (<button class="btn link" data-go="generator">Generate scripts</button>) — the drafts become ready and appear above. Or open a script and use <b>Fix with AI</b> on its test case.` : 'These tests have <code>@Test(enabled = false)</code> in the code, so TestNG skips them. Switch them on in the code to run them.'}</div>
+          <div class="table-wrap" data-css="max-height:300px;overflow:auto"><table class="small">${off.map(offRow).join('')}</table></div></details>` : ''}`;
     };
     const what = `<div class="card"><h3>1. What to run</h3>
       <div class="row">${tab('suite', `Suite (XML) · ${P.suites.length}`)}${tab('tests', `Individual tests · ${nTests}`)}${P.automated.length ? tab('cases', `Test cases by ID · ${P.automated.length}`) : ''}</div>
@@ -1801,6 +1817,8 @@
       case 'runModsAll': S.run.mods = null; render(); break;
       case 'runModsNone': S.run.mods = new Set(); render(); break;
       case 'runTestsNone': S.run.tsel.clear(); render(); break;
+      case 'runOpenTest': await call('runOpenTest', { file: b.dataset.file, line: Number(b.dataset.line) }).then((r) => toast(`Opened ${r.file} at line ${r.line}.`)).catch((e) => toast(e.message, true)); break;
+      case 'runOpenCase': go('cases'); S.caseDetail = await call('caseDetail', { key: b.dataset.key }).catch((e) => { toast(e.message, true); return null; }); render(); window.scrollTo(0, 0); break;
       case 'runOne': // ▷ next to a module, class or test: choose just that, then run
         if (b.dataset.kind === 'module') { S.run.mode = 'suite'; S.run.mods = new Set([b.dataset.val]); }
         else if (b.dataset.kind === 'class') { const c = (S.runPlan.projectTests || []).find((x) => x.cls === b.dataset.val); S.run.mode = 'tests'; S.run.tsel = new Set(c ? c.methods.filter((m) => m.enabled).map((m) => `${c.cls}#${m.name}`) : []); }
@@ -1914,6 +1932,8 @@
     if (ev.target.id === 'runQ') { S.runQ = ev.target.value; S.refocus = 'runQ'; render(); return; }
     if (ev.target.id === 'finderFilter') { S.finderFilter = ev.target.value; S.finderOpen = true; S.refocus = 'finderFilter'; render(); }
   });
+  // the Run page's drafts list stays open across re-renders (toggle does not bubble: capture phase)
+  document.addEventListener('toggle', (ev) => { if (ev.target && ev.target.id === 'runDrafts') S.runDraftsOpen = ev.target.open; }, true);
   document.addEventListener('change', async (ev) => {
     const t = ev.target;
     if (t.id === 'impSheet') await act(async () => { S.imp = await call('importConfigure', { sheetIndex: Number(t.value) }); });

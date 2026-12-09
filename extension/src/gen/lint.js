@@ -24,6 +24,14 @@ function lint(files) {
       if ((line.match(/\bAssert\.assert/g) || []).length > 1) add(f.path, 'error', 'More than one assertion on one line.');
       if (/Assert\.assert\w+\([^;]*(&&|\|\|)/.test(line)) add(f.path, 'error', 'Assertion combines several checks with && / || — one check per assertion.');
     }
+    if (/\/tests\//.test(f.path) && /@Test\b/.test(code)) {
+      // TestNG lifecycle (generator v5): the base test class starts and stops the app; run-wide hooks live there only
+      if (/\bDriverManager\.(start|quit)\s*\(/.test(code) || /\bnew\s+(AndroidDriver|IOSDriver|AppiumDriver)\s*\(/.test(code)) add(f.path, 'error', 'A test class starts or stops the app itself — BaseTest does that in @BeforeMethod / @AfterMethod.');
+      const suiteHook = /@(BeforeSuite|AfterSuite|BeforeTest|AfterTest)\b/.exec(code);
+      if (suiteHook) add(f.path, 'warning', `@${suiteHook[1]} in a test class — run-wide set-up belongs in BaseTest.`);
+      const hidden = /@(?:Before|After)(?:Method|Class)\b[^;{]*?\bvoid\s+(beforeSuite|beforeModule|beforeClass|startApp|stopApp|afterClass|afterModule|afterSuite)\s*\(/.exec(code);
+      if (hidden && /\bextends\s+BaseTest\b/.test(code)) add(f.path, 'error', `${hidden[1]}() has the name of a BaseTest hook: it overrides that hook and switches it off. Give it another name.`);
+    }
     if (/\/tests\//.test(f.path)) {
       // literal values passed to page actions are test data in code
       const m = code.match(/\.enter\w+\(\s*"[^"]*"\s*\)/g);
