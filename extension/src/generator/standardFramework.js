@@ -991,6 +991,9 @@ public abstract class BasePage {
 `);
 
   add(`src/test/java/${P}/core/BaseTest.java`, baseTestJava(base));
+  add(`src/test/java/${P}/core/RunDrafts.java`, runDraftsJava(base));
+  add(RUN_DRAFTS_SERVICE, `${base}.core.RunDrafts
+`);
 
   add(`src/test/java/${P}/tests/AppLaunchTest.java`, `
 package ${base}.tests;
@@ -1333,7 +1336,7 @@ ${LIFECYCLE_MD}
 ## Tests
 
 - One \`@Test\` method per test case. Its \`description\` starts with the test case ID: \`@Test(description = "TC_01: …")\`.
-- A test that cannot be completed yet (a screen not captured, a missing locator, unclear data or check) is a **DRAFT**: \`@Test(enabled = false, description = "DRAFT TC_01: …")\`, with a Javadoc that lists what is missing (\`DRAFT (will not run until resolved):\`, then one \`- …\` line per open point). Remove \`DRAFT\` and \`enabled = false\` only when every point is resolved.
+- A test that cannot be completed yet (a screen not captured, a missing locator, unclear data or check) is a **DRAFT**: \`@Test(enabled = false, description = "DRAFT TC_01: …")\`, with a Javadoc that lists what is missing (\`DRAFT (will not run until resolved):\`, then one \`- …\` line per open point). Remove \`DRAFT\` and \`enabled = false\` only when every point is resolved. To try a draft before that, run it on request: \`mvn test -Dtest=Class#method -Dmaa.runDrafts=*\` (\`core/RunDrafts\` switches it on for that run only; never remove it).
 - Steps go through page objects and flows — never \`driver.findElement\` in a test.
 - Test data comes from \`TestData.get("TC_01.name")\`, settings from \`Config.get(...)\`. No values written in code.
 - Secrets (PINs, passwords, OTP seeds) are written as \`env:NAME\` in the properties files and read from environment variables — never in code or files.
@@ -1351,4 +1354,48 @@ ${LIFECYCLE_MD}
 `;
 }
 
-module.exports = { classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD };
+
+/** core/RunDrafts.java: runs DRAFT tests only when a run asks for them (-Dmaa.runDrafts), without changing their code (0.10.14). */
+function runDraftsJava(base) {
+  return `package ${base}.core;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.testng.IAnnotationTransformer;
+import org.testng.annotations.ITestAnnotation;
+
+/**
+ * Runs DRAFT tests (@Test(enabled = false)) only when asked, for one run, without changing their code:
+ * mvn test -Dtest=LoginTest#login -Dmaa.runDrafts=com.acme.tests.LoginTest#login   (several: comma-separated; * = every draft)
+ * Without -Dmaa.runDrafts it does nothing. TestNG finds it through
+ * src/test/resources/META-INF/services/org.testng.ITestNGListener. A draft still has open points, so it may stop
+ * at the first element that has no locator yet: the run report shows where.
+ */
+public class RunDrafts implements IAnnotationTransformer {
+
+    private static final Logger LOG = LoggerFactory.getLogger(RunDrafts.class);
+    private static final Set<String> CHOSEN = Arrays.stream(System.getProperty("maa.runDrafts", "").split(","))
+        .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toSet());
+
+    @Override
+    public void transform(ITestAnnotation annotation, Class testClass, Constructor testConstructor, Method testMethod) {
+        if (testMethod == null || annotation.getEnabled() || CHOSEN.isEmpty()) {
+            return;
+        }
+        String key = testMethod.getDeclaringClass().getName() + "#" + testMethod.getName();
+        if (CHOSEN.contains("*") || CHOSEN.contains(key)) {
+            annotation.setEnabled(true);
+            LOG.warn("Running the DRAFT test {} on request (-Dmaa.runDrafts): it may stop at an open point.", key);
+        }
+    }
+}
+`;
+}
+const RUN_DRAFTS_SERVICE = 'src/test/resources/META-INF/services/org.testng.ITestNGListener';
+
+module.exports = { classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };

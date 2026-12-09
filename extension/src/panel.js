@@ -27,7 +27,7 @@ const MAVENPREP = require('./env/mavenPrep');
 const APPINSTALL = require('./env/appInstall');
 const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
-const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime } = require('./generator/standardFramework');
+const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE } = require('./generator/standardFramework');
 const { cloneFramework, copyFrameworkAsIs, writeClone, inheritStyle, addHealing } = require('./generator/frameworkClone');
 const U = require('./gen/understand');
 const AI = require('./gen/aiUnderstand');
@@ -917,6 +917,27 @@ Panel.prototype.compileCheck = async function compileCheck(c, target) {
     async () => { const m = await this.mavenFor(target, { clientId: c.id }); const r = await doctor.run(d.paths.maven, ['-B', '-q', 'test-compile'], { cwd: m.cwd, timeout: 1800000, env: m.env }); return { ran: true, ok: r.ok, output: r.ok ? '' : r.out.slice(-4000) }; });
 };
 
+/**
+ * 0.10.14: make sure the project can run DRAFT tests on request (core/RunDrafts.java + its TestNG service file).
+ * Added by the agent only to projects it made (.mobile-agent/framework.json); new files only, nothing existing is changed.
+ */
+Panel.prototype.ensureDraftHook = function ensureDraftHook(root) {
+  const svc = path.join(root, ...RUN_DRAFTS_SERVICE.split('/'));
+  const svcText = (() => { try { return fs.readFileSync(svc, 'utf8'); } catch { return ''; } })();
+  const marker = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, '.mobile-agent', 'framework.json'), 'utf8')); } catch { return null; } })();
+  if (/\.RunDrafts\s*$/m.test(svcText)) return false;
+  if (!marker || !marker.basePackage) {
+    throw new Error('The chosen tests include switched-off tests (@Test(enabled = false)). This project was not made by the agent, so it cannot run them without changing your code: switch them on in the code (remove enabled = false), then run again.');
+  }
+  const base = marker.basePackage;
+  const java = path.join(root, 'src', 'test', 'java', ...base.split('.'), 'core', 'RunDrafts.java');
+  if (!fs.existsSync(java)) { fs.mkdirSync(path.dirname(java), { recursive: true }); fs.writeFileSync(java, runDraftsJava(base).replace(/^\n/, '')); }
+  fs.mkdirSync(path.dirname(svc), { recursive: true });
+  fs.writeFileSync(svc, (svcText && !svcText.endsWith('\n') ? svcText + '\n' : svcText) + base + '.core.RunDrafts\n');
+  vscode.window.showInformationMessage('Added the draft runner to the project (core/RunDrafts.java): drafts you choose now run on request, without changing their code.');
+  return true;
+};
+
 Panel.prototype.mavenFor = async function mavenFor(root, { clientId = null } = {}) {
   if (!this.javaList || Date.now() - this.javaList.at > 5 * 60000) this.javaList = { at: Date.now(), list: await doctor.findJavas() };
   const regeneratePom = (marker) => {
@@ -1395,8 +1416,8 @@ Object.assign(Panel.prototype.handlers, {
     // ready scripts, read from the project's code (C61) — the agent's record alone can be incomplete
     const index = SCRIPTS.createIndex(fw.path);
     const automated = Object.values(db.cases).filter((c) => c.status !== 'cannot-automate').map((c) => ({ c, s: SCRIPTS.scriptFor(index, map[c.key], c.id) }))
-      .filter((x) => x.s.state === 'ready')
-      .map(({ c, s }) => ({ key: c.key, id: c.id, categories: CATS.categoriesOf({ type: c.fields.type || c.fields.polarity || '', suites: Object.values(db.suites || {}).filter((x) => x.keys.includes(c.key)).map((x) => x.name) }), title: c.fields.title || c.fields.description || '', testClass: (map[c.key] && map[c.key].testClass && String(map[c.key].testClass).split('.').pop() === s.cls ? map[c.key].testClass : pkgOf(s.rel, s.cls)), method: s.method }));
+      .filter((x) => x.s.state === 'ready' || x.s.state === 'draft')   // 0.10.14: drafts too — they run on request
+      .map(({ c, s }) => ({ key: c.key, id: c.id, draft: s.state === 'draft', categories: CATS.categoriesOf({ type: c.fields.type || c.fields.polarity || '', suites: Object.values(db.suites || {}).filter((x) => x.keys.includes(c.key)).map((x) => x.name) }), title: c.fields.title || c.fields.description || '', testClass: (map[c.key] && map[c.key].testClass && String(map[c.key].testClass).split('.').pop() === s.cls ? map[c.key].testClass : pkgOf(s.rel, s.cls)), method: s.method }));
     // D83: every @Test method in the project (team tests too), with the test case it automates when the agent knows it
     const byMethod = {}; for (const [k, m] of Object.entries(map)) if (m && m.testClass && db.cases[k]) byMethod[`${m.testClass}#${m.method}`] = { key: k, id: db.cases[k].id, title: db.cases[k].fields.title || db.cases[k].fields.description || '' };
     // otherwise a test case ID written in the test's description ("TC_09: …", as generated and many team tests do)
@@ -1404,10 +1425,12 @@ Object.assign(Panel.prototype.handlers, {
     const fromText = (txt) => { const c = txt && ids.find((x) => new RegExp(`(^|[^\\w-])${String(x.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(txt)); return c ? { key: c.key, id: c.id, title: c.fields.title || c.fields.description || '' } : null; };
     const projectTests = RUN.discoverTests(fw.path).map((c) => ({ ...c, methods: c.methods.map((m) => ({ ...m, tc: byMethod[`${c.cls}#${m.name}`] || fromText(m.description) })) }));
     const running = [...runManager.active.keys()].find((id) => id.startsWith(`${ctx.id}/`));
-    return { framework: fw.path, generated, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
+    // 0.10.14: drafts can run on request in projects the agent made (it adds core/RunDrafts.java when needed) or that already have the hook
+    const draftsRunnable = fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json')) || (() => { try { return /\.RunDrafts\s*$/m.test(fs.readFileSync(path.join(fw.path, ...RUN_DRAFTS_SERVICE.split('/')), 'utf8')); } catch { return false; } })();
+    return { framework: fw.path, generated, draftsRunnable, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
       cloud: await this.cloudSummary(ctx.id),
       tunnel: LTTUNNEL.tunnelInfo(fw.path, { generated, toolsDir: this.toolsDir(), clientId: ctx.id }),
-      maven: !!d.paths.maven, environments: (ctx.client.environments || []).map((e) => e.name).filter(Boolean), automated,
+      maven: !!d.paths.maven, environments: (ctx.client.environments || []).map((e) => e.name).filter(Boolean), automated: draftsRunnable ? automated : automated.filter((a) => !a.draft),
       categories: CATS.categoryList(automated.map((a) => ({ ...a, script: { state: 'ready' } }))), openReviews: new ReviewStore(ctx.dir).open(fw.path).length, running: running ? running.split('/')[1] : null };
   },
 
@@ -1425,8 +1448,8 @@ Object.assign(Panel.prototype.handlers, {
       if (!tests.length) throw new Error('No tests to run.');
       names = tests.map((t) => t.replace('#', '.'));
     } else if (mode === 'cases') {
-      const keys = (caseKeys || []).filter((k) => map[k] && !map[k].draft);
-      if (!keys.length) throw new Error('Choose at least one automated test case (drafts cannot run).');
+      const keys = (caseKeys || []).filter((k) => map[k] && map[k].testClass && map[k].method);   // 0.10.14: drafts too (run on request)
+      if (!keys.length) throw new Error('Choose at least one test case that has a script.');
       tests = keys.map((k) => `${map[k].testClass}#${map[k].method}`); names = tests.map((t) => t.replace('#', '.'));
     } else {
       const suite = opts.suites.find((x) => x.file === suiteFile);
@@ -1449,6 +1472,13 @@ Object.assign(Panel.prototype.handlers, {
           runSuiteFile = copyRel;
         }
       }
+    }
+    // 0.10.14: switched-off tests (DRAFT, @Test(enabled = false)) that were chosen run on request, through the RunDrafts hook — their code is not changed
+    let draftsChosen = [];
+    if (tests.length && (mode === 'tests' || mode === 'cases')) {
+      const off = new Set(RUN.discoverTests(fw.path).flatMap((c) => c.methods.filter((m) => !m.enabled).map((m) => `${c.cls}#${m.name}`)));
+      draftsChosen = tests.filter((t) => off.has(t));
+      if (draftsChosen.length) this.ensureDraftHook(fw.path);
     }
     // what each selected test is about (its test case's title and module), and what a package wildcard contains
     const allCases = ctx.cases.load().cases; const texts = {};
@@ -1484,6 +1514,7 @@ Object.assign(Panel.prototype.handlers, {
       cloud = CLOUD.runSetup(cfg, key, { generated: profile.source === 'generated', teamMobile: teamReadsRunOverrides(fw.path), runName: `${ctx.client.name} - ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, platform: (props || {}).platform });
     }
     const allProps = { ...(props || {}), ...(cloud ? cloud.props : {}) };
+    if (draftsChosen.length) allProps['maa.runDrafts'] = '*';   // only the tests named in -Dtest run, so * cannot switch on others
     if (cloud) { delete allProps['android.udid']; delete allProps['ios.udid']; }
     const tInfo = cloud && ctx.client.cloud.provider === 'lambdatest' ? LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id }) : null;
     const tOn = LTTUNNEL.wanted(tInfo, (props || {})['mobile.lambdaTest.tunnel']);
@@ -1500,7 +1531,7 @@ Object.assign(Panel.prototype.handlers, {
     // 0.10.5: a run on this computer gets a device to watch (Appium + emulator started when needed, emulator window in front)
     if (!cloud && String(allProps['mobile.lambdaTest'] || '') !== 'true') await this.prepareLocalDevice(allProps['android.udid']);
     const id = rs.newId(); const dir = rs.runDir(id);
-    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, tests: [], selected: names, retryOf: retryOf || null,
+    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null,
       props: props || {}, command: `mvn ${args.join(' ')}`, framework: fw.path, sensitiveConfirmed: sensitive.length ? sensitive : null,
       target: cloud ? { kind: 'cloud', provider: ctx.client.cloud.provider, device: cloud.device, app: cloud.app } : { kind: 'local' } };
     // D66: the code this run used, so a failure can be compared with the last run where the test passed
@@ -1893,7 +1924,7 @@ Object.assign(Panel.prototype.handlers, {
   runsList() {
     const ctx = this.genCtx();
     return new RunStore(ctx.dir).list().slice(0, 100).map((r) => ({ id: r.id, startedAt: r.startedAt, durationMs: r.durationMs, status: r.status, totals: r.totals || null,
-      mode: r.mode, suiteFile: r.suiteFile, modules: r.modules || null, selected: Array.isArray(r.selected) ? r.selected.length : Number(r.selected) || (r.tests || []).length, running: runManager.isRunning(`${ctx.id}/${r.id}`) }));
+      mode: r.mode, suiteFile: r.suiteFile, modules: r.modules || null, drafts: r.drafts || 0, selected: Array.isArray(r.selected) ? r.selected.length : Number(r.selected) || (r.tests || []).length, running: runManager.isRunning(`${ctx.id}/${r.id}`) }));
   },
 
   runDetail({ id }) {

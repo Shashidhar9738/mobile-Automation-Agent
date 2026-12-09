@@ -1258,31 +1258,35 @@
       if (!PT.length) return '<p class="muted small">No @Test methods found in the project.</p>';
       const hit = (c, m) => !q || `${c.cls} ${m.name} ${m.description} ${(m.tc && `${m.tc.id} ${m.tc.title}`) || ''}`.toLowerCase().includes(q);
       const short = (c) => c.split('.').pop();
-      // 0.10.13: every script is listed in its class (as generated). Ready tests: tick box + ▷. Drafts and switched-off tests: a badge and why they cannot run yet.
+      // 0.10.14: every script is listed in its class with a tick box and ▷. Drafts (switched off until their open points are resolved)
+      // run on request in projects the agent made: the run switches them on for that run only (RunDrafts), their code is not changed.
+      const canRun = (m) => m.enabled || !!P.draftsRunnable;
       const why = (m) => { const rs = m.reasons || []; return rs.length ? `<span title="${esc(rs.join('\n'))}">${rs.slice(0, 2).map(esc).join('; ')}${rs.length > 2 ? ` <span class="muted">+${rs.length - 2} more</span>` : ''}</span>` : esc(m.draft ? 'open points are listed in the script' : '@Test(enabled = false) in the code'); };
       const links = (c, m) => `<button class="btn link" data-act="runOpenTest" data-file="${esc(c.file)}" data-line="${m.line || 1}">Open script ↗</button>${m.tc && m.tc.key ? ` <button class="btn link" data-act="runOpenCase" data-key="${esc(m.tc.key)}">Test case</button>` : ''}`;
       const rows = PT.map((c) => {
         const ms = c.methods.filter((m) => hit(c, m)); if (!ms.length) return '';
-        const ready = ms.filter((m) => m.enabled); const nDr = ms.filter((m) => !m.enabled && m.draft).length;
-        const allOn = ready.length && ready.every((m) => R.tsel.has(`${c.cls}#${m.name}`));
-        return `<tr class="sel"><td>${ready.length ? `<input type="checkbox" data-rcls="${esc(c.cls)}" ${allOn ? 'checked' : ''} title="Tick every ready test of this class">` : ''}</td><td>${ready.length ? play('class', c.cls, `Run every ready test in ${short(c.cls)}`) : ''}</td><td colspan="2"><b>${esc(short(c.cls))}</b> <span class="muted">${ms.length} test(s)${ready.length ? ` · ${ready.length} ready` : ''}${nDr ? ` · ${nDr} draft` : ''}${ms.length - ready.length - nDr ? ` · ${ms.length - ready.length - nDr} switched off` : ''}</span></td></tr>`
+        const runnable = ms.filter(canRun); const nReadyC = ms.filter((m) => m.enabled).length; const nDr = ms.filter((m) => !m.enabled && m.draft).length;
+        const allOn = runnable.length && runnable.every((m) => R.tsel.has(`${c.cls}#${m.name}`));
+        return `<tr class="sel"><td>${runnable.length ? `<input type="checkbox" data-rcls="${esc(c.cls)}" ${allOn ? 'checked' : ''} title="Tick every test of this class">` : ''}</td><td>${runnable.length ? play('class', c.cls, `Run every test in ${short(c.cls)}`) : ''}</td><td colspan="2"><b>${esc(short(c.cls))}</b> <span class="muted">${ms.length} test(s)${nReadyC ? ` · ${nReadyC} ready` : ''}${nDr ? ` · ${nDr} draft` : ''}${ms.length - nReadyC - nDr ? ` · ${ms.length - nReadyC - nDr} switched off` : ''}</span></td></tr>`
           + ms.map((m) => {
             const k = `${c.cls}#${m.name}`; const desc = esc((m.description || (m.tc && m.tc.title) || '').replace(/^\s*DRAFT\s+/, '').replace(m.tc ? new RegExp(`^${String(m.tc.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:—-]\\s*`) : /^$/, '').slice(0, 90));
-            if (m.enabled) {
-              return `<tr><td data-css="padding-left:18px"><input type="checkbox" data-rtest="${esc(k)}" ${R.tsel.has(k) ? 'checked' : ''}></td><td>${play('test', k, `Run only ${m.name}`)}</td>
-                <td><code>${esc(m.name)}</code></td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${desc}</span></td></tr>`;
-            }
-            return `<tr><td data-css="padding-left:18px">${m.draft ? '<span class="badge warn" title="Generated, but switched off until its open points are resolved">Draft</span>' : '<span class="badge" title="@Test(enabled = false) in the code">Off</span>'}</td><td></td>
-              <td><code>${esc(m.name)}</code></td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${desc}</span>
-              <div class="small"><span class="muted">Cannot run yet:</span> ${why(m)} · ${links(c, m)}</div></td></tr>`;
+            const badge = m.enabled ? '' : m.draft ? ' <span class="badge warn" title="Generated, but switched off until its open points are resolved. It runs only when you choose it, and may stop at the first open point.">Draft</span>' : ' <span class="badge" title="@Test(enabled = false) in the code">Off</span>';
+            const box = canRun(m) ? `<input type="checkbox" data-rtest="${esc(k)}" ${R.tsel.has(k) ? 'checked' : ''}>` : '';
+            return `<tr><td data-css="padding-left:18px">${box}</td><td>${canRun(m) ? play('test', k, `Run only ${m.name}${m.enabled ? '' : ' (draft, on request)'}`) : ''}</td>
+              <td><code>${esc(m.name)}</code>${badge}</td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${desc}</span>
+              ${m.enabled ? '' : `<div class="small"><span class="muted">Open points:</span> ${why(m)} · ${links(c, m)}</div>`}</td></tr>`;
           }).join('');
       }).join('');
       const nReady = PT.reduce((n, c) => n + c.methods.filter((m) => m.enabled).length, 0);
       const nDraft = PT.reduce((n, c) => n + c.methods.filter((m) => !m.enabled && m.draft).length, 0);
-      return `<div class="row"><input type="text" id="runQ" placeholder="Search tests: class, method, test case ID…" value="${esc(S.runQ || '')}" data-css="flex:1;max-width:420px"><button class="btn link" data-act="runTestsNone">clear</button><span class="muted small">${R.tsel.size} chosen · ${nTests} script(s) in ${PT.length} class(es): <b>${nReady}</b> ready to run${nDraft ? ` · ${nDraft} draft` : ''}${nTests - nReady - nDraft ? ` · ${nTests - nReady - nDraft} switched off` : ''}</span></div>
-        ${nDraft ? `<details id="runDrafts" ${S.runDraftsOpen ? 'open' : ''}><summary class="small"><span class="badge warn">Draft</span> scripts are generated but cannot run yet — why, and how to make them runnable</summary>
-          <div class="help small">A draft is a script the agent wrote but switched off (<code>@Test(enabled = false)</code>) because something was missing: usually a screen of the app that was not captured yet, so its buttons and fields have no locator, or test data / a check that is not clear. Each draft below says what is missing. TestNG skips switched-off tests, so they have no tick box or ▷.<br>
-            <b>To make them runnable:</b> capture the missing screens (<button class="btn link" data-go="screen">Capture screens</button>; screens behind a VPN need the VPN switched on while capturing), answer the open points, then generate again (<button class="btn link" data-go="generator">Generate scripts</button>). Or open the test case and use <b>Fix with AI</b>. Ready scripts get a tick box and ▷ here.</div></details>` : ''}
+      const offKeys = new Set(PT.flatMap((c) => c.methods.filter((m) => !m.enabled).map((m) => `${c.cls}#${m.name}`)));
+      const draftsPicked = [...R.tsel].filter((k) => offKeys.has(k)).length;
+      return `<div class="row"><input type="text" id="runQ" placeholder="Search tests: class, method, test case ID…" value="${esc(S.runQ || '')}" data-css="flex:1;max-width:420px"><button class="btn link" data-act="runTestsNone">clear</button><span class="muted small">${R.tsel.size} chosen · ${nTests} script(s) in ${PT.length} class(es): <b>${nReady}</b> ready${nDraft ? ` · ${nDraft} draft` : ''}${nTests - nReady - nDraft ? ` · ${nTests - nReady - nDraft} switched off` : ''}</span></div>
+        ${nDraft ? `<details id="runDrafts" ${S.runDraftsOpen ? 'open' : ''}><summary class="small"><span class="badge warn">Draft</span> — why a reviewed script can still be a draft, and what happens when you run one</summary>
+          <div class="help small">A script stays a <b>draft</b> (<code>@Test(enabled = false)</code>) until its <b>open points</b> are resolved: elements with no locator yet (their screen was not captured), the login user / PIN, test data, or steps and checks the test case does not make clear. The <b>review checks the code against the test case — it cannot fill these in</b>, so a reviewed script can still be a draft. Each draft below lists its open points.<br>
+            ${P.draftsRunnable ? '<b>You can still tick and run drafts:</b> the run switches the chosen drafts on for that run only (the code is not changed). A draft usually stops at its first open point — the run report shows where, which tells you what to resolve next.<br>' : '<b>This project was not made by the agent</b>, so drafts cannot be run from here: switch a test on in the code (remove <code>enabled = false</code>) to run it.<br>'}
+            <b>To make them ready:</b> capture the missing screens (<button class="btn link" data-go="screen">Capture screens</button>; screens behind a VPN need the VPN on while capturing), answer the open points of each test case, then generate again (<button class="btn link" data-go="generator">Generate scripts</button>).</div></details>` : ''}
+        ${draftsPicked ? `<div class="help small"><span class="badge warn">Draft</span> ${draftsPicked} of the chosen test(s) ${draftsPicked === 1 ? 'is a draft' : 'are drafts'}: ${draftsPicked === 1 ? 'it runs' : 'they run'} on request and may stop at the first open point.</div>` : ''}
         <div class="table-wrap" data-css="max-height:420px;overflow:auto"><table class="small">${rows || '<tr><td class="muted">No test matches the search.</td></tr>'}</table></div>
         <p class="muted small">▷ runs that test (or class) straight away with the settings below. Tick several and press <b>Run now</b> to run them together.</p>`;
     };
@@ -1290,7 +1294,7 @@
       <div class="row">${tab('suite', `Suite (XML) · ${P.suites.length}`)}${tab('tests', `Individual tests · ${nTests}`)}${P.automated.length ? tab('cases', `Test cases by ID · ${P.automated.length}`) : ''}</div>
       ${R.mode === 'suite' ? suitePart() : R.mode === 'tests' ? testsPart() : R.mode === 'cases' ? (P.automated.length ? `<div class="row"><button class="btn link" data-act="runSelAll">select all</button><button class="btn link" data-act="runSelNone">clear</button></div>
         ${categoryChips(P.categories, S.runCat || '', 'runCat')}
-        <div class="table-wrap" data-css="max-height:240px;overflow:auto"><table class="small">${P.automated.filter((a) => !S.runCat || (a.categories || []).includes(S.runCat)).map((a) => `<tr><td><input type="checkbox" data-rsel="${esc(a.key)}" ${R.sel.has(a.key) ? 'checked' : ''}></td><td><b>${esc(a.id)}</b></td><td>${esc(a.title.slice(0, 70))}</td><td class="muted"><code>${esc(a.testClass.split('.').pop())}.${esc(a.method)}</code></td></tr>`).join('')}</table></div>`
+        <div class="table-wrap" data-css="max-height:240px;overflow:auto"><table class="small">${P.automated.filter((a) => !S.runCat || (a.categories || []).includes(S.runCat)).map((a) => `<tr><td><input type="checkbox" data-rsel="${esc(a.key)}" ${R.sel.has(a.key) ? 'checked' : ''}></td><td><b>${esc(a.id)}</b>${a.draft ? ' <span class="badge warn" title="Generated, but its open points are not resolved: it runs on request and may stop at the first one">Draft</span>' : ''}</td><td>${esc(a.title.slice(0, 70))}</td><td class="muted"><code>${esc(a.testClass.split('.').pop())}.${esc(a.method)}</code></td></tr>`).join('')}</table></div>`
         : '<p class="muted small">No test case has been automated yet (drafts cannot run). Use <button class="btn link" data-go="generator">Generate scripts</button>, or run a suite file.</p>')
         : ''}</div>`;
     const propRow = (pr) => {
@@ -1323,7 +1327,7 @@
     if (!S.runs.length) return `${intro}<div class="empty">No runs yet. <button class="btn" data-go="execution">Run tests</button></div>`;
     const list = `<div class="card table-wrap"><table class="small"><tr><th>When</th><th>What</th><th>Result</th><th>Tests</th><th>Time</th><th></th></tr>
       ${S.runs.map((r) => { const b = RUN_BADGE[r.running ? 'running' : r.status] || ['', r.status]; const t = r.totals; return `<tr class="${S.runDetail && S.runDetail.id === r.id ? 'sel' : ''}"><td>${esc(new Date(r.startedAt).toLocaleString())}</td>
-        <td>${r.mode === 'cases' || r.mode === 'tests' ? `${r.selected} chosen test(s)` : `<code>${esc(r.suiteFile || '')}</code>${r.modules ? ` <span class="muted">· ${r.modules.length === 1 ? `module ${esc(r.modules[0])}` : `${r.modules.length} modules`}</span>` : ''}`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
+        <td>${r.mode === 'cases' || r.mode === 'tests' ? `${r.selected} chosen test(s)${r.drafts ? ` <span class="badge warn" title="Drafts run on request">${r.drafts} draft</span>` : ""}` : `<code>${esc(r.suiteFile || '')}</code>${r.modules ? ` <span class="muted">· ${r.modules.length === 1 ? `module ${esc(r.modules[0])}` : `${r.modules.length} modules`}</span>` : ''}`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
         <td>${t ? `${t.passed} ✓ · ${t.failed} ✗ · ${t.skipped} skipped` : '—'}</td><td>${dur(r.durationMs)}</td><td><button class="btn link" data-act="runOpen" data-id="${esc(r.id)}">open</button>${r.running ? '' : ` · <button class="btn link" data-act="runReport" data-id="${esc(r.id)}" title="The run's report in your browser">report</button>`}</td></tr>`; }).join('')}</table></div>`;
     return `${intro}${list}${S.runDetail ? runDetailCard(S.runDetail) : ''}`;
   };
@@ -1823,7 +1827,7 @@
       case 'runOpenCase': go('cases'); S.caseDetail = await call('caseDetail', { key: b.dataset.key }).catch((e) => { toast(e.message, true); return null; }); render(); window.scrollTo(0, 0); break;
       case 'runOne': // ▷ next to a module, class or test: choose just that, then run
         if (b.dataset.kind === 'module') { S.run.mode = 'suite'; S.run.mods = new Set([b.dataset.val]); }
-        else if (b.dataset.kind === 'class') { const c = (S.runPlan.projectTests || []).find((x) => x.cls === b.dataset.val); S.run.mode = 'tests'; S.run.tsel = new Set(c ? c.methods.filter((m) => m.enabled).map((m) => `${c.cls}#${m.name}`) : []); }
+        else if (b.dataset.kind === 'class') { const c = (S.runPlan.projectTests || []).find((x) => x.cls === b.dataset.val); S.run.mode = 'tests'; S.run.tsel = new Set(c ? c.methods.filter((m) => m.enabled || S.runPlan.draftsRunnable).map((m) => `${c.cls}#${m.name}`) : []); }
         else { S.run.mode = 'tests'; S.run.tsel = new Set([b.dataset.val]); }
         S.runNeedsConfirm = null; // falls through to start the run
       // eslint-disable-next-line no-fallthrough
@@ -1911,7 +1915,7 @@
     const rt = ev.target.closest('[data-rtest]');
     if (rt) { rt.checked ? S.run.tsel.add(rt.dataset.rtest) : S.run.tsel.delete(rt.dataset.rtest); render(); return; }
     const rc = ev.target.closest('[data-rcls]');
-    if (rc) { const c = (S.runPlan.projectTests || []).find((x) => x.cls === rc.dataset.rcls); for (const m of (c ? c.methods : []).filter((x) => x.enabled)) rc.checked ? S.run.tsel.add(`${c.cls}#${m.name}`) : S.run.tsel.delete(`${c.cls}#${m.name}`); render(); return; }
+    if (rc) { const c = (S.runPlan.projectTests || []).find((x) => x.cls === rc.dataset.rcls); for (const m of (c ? c.methods : []).filter((x) => x.enabled || S.runPlan.draftsRunnable)) rc.checked ? S.run.tsel.add(`${c.cls}#${m.name}`) : S.run.tsel.delete(`${c.cls}#${m.name}`); render(); return; }
     const g = ev.target.closest('[data-gsel]');
     if (g) { g.checked ? S.gen.sel.add(g.dataset.gsel) : S.gen.sel.delete(g.dataset.gsel); render(); return; }
     const cb = ev.target.closest('[data-sel]'); if (!cb) return;
