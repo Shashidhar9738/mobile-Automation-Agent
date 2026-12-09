@@ -41,14 +41,21 @@ function discoverRunOptions(root, scan, { generated = false } = {}) {
     const live = t.replace(/<!--[\s\S]*?-->/g, '');
     const classes = [...live.matchAll(/<class\s+name="([^"]+)"/g)].map((m) => m[1])
       .concat([...live.matchAll(/<package\s+name="([^"]+)"/g)].map((m) => `${m[1].replace(/\.\*$/, '')}.* (all tests in this package)`));
-    suites.push({ file: rel(root, f), classes, name: (/<suite[^>]*\bname="([^"]*)"/.exec(t) || [])[1] || path.basename(f) });
+    suites.push({ file: rel(root, f), classes, name: (/<suite[^>]*\bname="([^"]*)"/.exec(t) || [])[1] || path.basename(f), modules: suiteModules(t), suiteOfSuites: /<suite-files\b/i.test(live) });
   }
   // how the pom chooses the suite file: <suiteXmlFile>./src/test/resources/testngXml/${testSuiteXml}</suiteXmlFile>
+  // (read from the pom itself when the saved scan does not say — e.g. agent-created projects)
   let suiteProp = null;
-  for (const s of (scan && scan.build && scan.build.suitesInBuild) || []) {
-    const m = /^(.*?)\$\{([\w.-]+)\}(.*)$/.exec(s);
+  let inBuild = (scan && scan.build && scan.build.suitesInBuild) || [];
+  if (!inBuild.length) {
+    try { inBuild = [...fs.readFileSync(path.join(root, 'pom.xml'), 'utf8').replace(/<!--[\s\S]*?-->/g, '').matchAll(/<suiteXmlFile>\s*([^<]+?)\s*<\/suiteXmlFile>/g)].map((m) => m[1]); } catch { /* no pom */ }
+  }
+  for (const s of inBuild) {
+    const m = /^(?:\$\{(?:basedir|project\.basedir)\}\/)?(.*?)\$\{([\w.-]+)\}(.*)$/.exec(s);
     if (m) { suiteProp = { name: m[2], base: m[1].replace(/^\.\//, ''), suffix: m[3] }; break; }
   }
+  // D83: the pom names its suite file(s) directly — a suite given on the command line is then ignored by Maven
+  const suiteFixed = !suiteProp && inBuild.length > 0;
   // -D settings the project reads (System.getProperty("name", "default"))
   const props = new Map();
   for (const f of walk(path.join(root, 'src'), (p) => p.endsWith('.java'))) {
@@ -66,7 +73,48 @@ function discoverRunOptions(root, scan, { generated = false } = {}) {
       else props.get(name).hint = hint;
     }
   }
-  return { suites: suites.sort((a, b) => a.file.localeCompare(b.file)), suiteProp, props: [...props.values()].sort((a, b) => b.uses - a.uses).slice(0, 25), generated };
+  return { suites: suites.sort((a, b) => a.file.localeCompare(b.file)), suiteProp, suiteFixed, props: [...props.values()].sort((a, b) => b.uses - a.uses).slice(0, 25), generated };
+}
+
+const TEST_TAG = /<test(?=[\s>])([^>]*)>([\s\S]*?)<\/test>/g;
+const attrOf = (attrs, name) => (new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(attrs) || [])[1];
+
+/** D83: the modules of a TestNG suite (its <test> blocks) with the classes in each. */
+function suiteModules(xml) {
+  const live = String(xml).replace(/<!--[\s\S]*?-->/g, '');
+  return [...live.matchAll(TEST_TAG)].map((m) => ({
+    name: attrOf(m[1], 'name') || '', enabled: attrOf(m[1], 'enabled') !== 'false',
+    classes: [...m[2].matchAll(/<class\s+name="([^"]+)"/g)].map((x) => x[1])
+      .concat([...m[2].matchAll(/<package\s+name="([^"]+)"/g)].map((x) => `${x[1].replace(/\.\*$/, '')}.* (all tests in this package)`)),
+  }));
+}
+
+/** D83: a copy of a suite with only the chosen modules; everything else (parameters, listeners) is kept. */
+function filterSuite(xml, keepNames) {
+  const keep = new Set(keepNames);
+  return String(xml).replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/[ \t]*<test(?=[\s>])([^>]*)>[\s\S]*?<\/test>[ \t]*\r?\n?/g, (all, attrs) => (keep.has(attrOf(attrs, 'name') || '') ? all : ''));
+}
+
+/** D83: every @Test method in the project's code, by class: [{ cls, file, methods: [{ name, description, enabled }] }]. */
+function discoverTests(root) {
+  const out = [];
+  for (const f of walk(path.join(root, 'src'), (p) => p.endsWith('.java'))) {
+    let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    if (!/@Test\b/.test(t)) continue;
+    const code = t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"\\])\/\/.*$/gm, '$1');
+    if (/\babstract\s+class\b/.test(code)) continue;
+    const pkg = (/^\s*package\s+([\w.]+)\s*;/m.exec(code) || [])[1] || '';
+    const cls = (/\bclass\s+(\w+)/.exec(code) || [])[1]; if (!cls) continue;
+    const methods = [];
+    const re = /@Test\b(\s*\((?:[^()"]|"(?:[^"\\]|\\.)*"|\([^()]*\))*\))?((?:\s*@[\w.]+(?:\s*\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))?)*)\s*(?:public\s+|protected\s+)?(?:final\s+)?void\s+(\w+)\s*\(/g;
+    for (const m of code.matchAll(re)) {
+      const a = m[1] || '';
+      methods.push({ name: m[3], description: (/description\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(a) || [])[1] || '', enabled: !/enabled\s*=\s*false/.test(a) });
+    }
+    if (methods.length) out.push({ cls: pkg ? `${pkg}.${cls}` : cls, file: rel(root, f), methods });
+  }
+  return out.sort((a, b) => a.cls.localeCompare(b.cls));
 }
 
 /** Maven arguments for a run. */
@@ -77,8 +125,12 @@ function buildArgs({ suiteFile = null, suiteProp = null, tests = [], props = {} 
     const by = new Map(); for (const t of tests) { const [c, m] = t.split('#'); if (!by.has(c)) by.set(c, []); if (m) by.get(c).push(m); }
     args.push(`-Dtest=${[...by.entries()].map(([c, ms]) => (ms.length ? `${c}#${ms.join('+')}` : c)).join(',')}`, '-Dsurefire.failIfNoSpecifiedTests=false');
   } else if (suiteFile) {
-    if (suiteProp && suiteFile.startsWith(suiteProp.base) && suiteFile.endsWith(suiteProp.suffix || '')) {
-      args.push(`-D${suiteProp.name}=${suiteFile.slice(suiteProp.base.length, suiteFile.length - (suiteProp.suffix || '').length)}`);
+    const suf = (suiteProp && suiteProp.suffix) || '';
+    if (suiteProp && suiteFile.startsWith(suiteProp.base) && suiteFile.endsWith(suf)) {
+      args.push(`-D${suiteProp.name}=${suiteFile.slice(suiteProp.base.length, suiteFile.length - suf.length)}`);
+    } else if (suiteProp && /(^|\/)$/.test(suiteProp.base) && !suiteProp.base.includes('${') && suiteFile.endsWith(suf)) {
+      // D83: the pom builds the path from its own folder (…/testngXml/${suite}): go up from there to the file (the agent's copy in target/)
+      args.push(`-D${suiteProp.name}=${path.posix.relative(suiteProp.base.replace(/\/$/, '') || '.', suiteFile.slice(0, suiteFile.length - suf.length))}`);
     } else args.push(`-Dsurefire.suiteXmlFiles=${suiteFile}`);
   }
   for (const [k, v] of Object.entries(props)) {
@@ -223,4 +275,4 @@ class RunManager {
   isRunning(id) { return this.active.has(id); }
 }
 
-module.exports = { redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };
+module.exports = { suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };

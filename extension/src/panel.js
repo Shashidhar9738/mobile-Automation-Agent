@@ -1397,15 +1397,21 @@ Object.assign(Panel.prototype.handlers, {
     const automated = Object.values(db.cases).filter((c) => c.status !== 'cannot-automate').map((c) => ({ c, s: SCRIPTS.scriptFor(index, map[c.key], c.id) }))
       .filter((x) => x.s.state === 'ready')
       .map(({ c, s }) => ({ key: c.key, id: c.id, categories: CATS.categoriesOf({ type: c.fields.type || c.fields.polarity || '', suites: Object.values(db.suites || {}).filter((x) => x.keys.includes(c.key)).map((x) => x.name) }), title: c.fields.title || c.fields.description || '', testClass: (map[c.key] && map[c.key].testClass && String(map[c.key].testClass).split('.').pop() === s.cls ? map[c.key].testClass : pkgOf(s.rel, s.cls)), method: s.method }));
+    // D83: every @Test method in the project (team tests too), with the test case it automates when the agent knows it
+    const byMethod = {}; for (const [k, m] of Object.entries(map)) if (m && m.testClass && db.cases[k]) byMethod[`${m.testClass}#${m.method}`] = { id: db.cases[k].id, title: db.cases[k].fields.title || db.cases[k].fields.description || '' };
+    // otherwise a test case ID written in the test's description ("TC_09: …", as generated and many team tests do)
+    const ids = Object.values(db.cases).filter((c) => c.id).sort((a, b) => String(b.id).length - String(a.id).length);
+    const fromText = (txt) => { const c = txt && ids.find((x) => new RegExp(`(^|[^\\w-])${String(x.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(txt)); return c ? { id: c.id, title: c.fields.title || c.fields.description || '' } : null; };
+    const projectTests = RUN.discoverTests(fw.path).map((c) => ({ ...c, methods: c.methods.map((m) => ({ ...m, tc: byMethod[`${c.cls}#${m.name}`] || fromText(m.description) })) }));
     const running = [...runManager.active.keys()].find((id) => id.startsWith(`${ctx.id}/`));
-    return { framework: fw.path, generated, suites: opts.suites, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
+    return { framework: fw.path, generated, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
       cloud: await this.cloudSummary(ctx.id),
       tunnel: LTTUNNEL.tunnelInfo(fw.path, { generated, toolsDir: this.toolsDir(), clientId: ctx.id }),
       maven: !!d.paths.maven, environments: (ctx.client.environments || []).map((e) => e.name).filter(Boolean), automated,
       categories: CATS.categoryList(automated.map((a) => ({ ...a, script: { state: 'ready' } }))), openReviews: new ReviewStore(ctx.dir).open(fw.path).length, running: running ? running.split('/')[1] : null };
   },
 
-  async runStart({ mode, suiteFile, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target }) {
+  async runStart({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target }) {
     const ctx = this.genCtx(); const fw = ctx.client.framework;
     if (!fw || !fs.existsSync(fw.path)) throw new Error('This client has no automation project yet.');
     if ([...runManager.active.keys()].some((id) => id.startsWith(`${ctx.id}/`))) throw new Error('A run is already going for this client. Wait for it or stop it first.');
@@ -1413,7 +1419,7 @@ Object.assign(Panel.prototype.handlers, {
     const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
     const opts = RUN.discoverRunOptions(fw.path, scan, { generated: profile.source === 'generated' });
     const rs = new RunStore(ctx.dir); const map = rs.readMap();
-    let tests = []; let names = [];
+    let tests = []; let names = []; let runSuiteFile = suiteFile; let chosenModules = null;
     if (mode === 'tests') {
       tests = (givenTests || []).filter((t) => /^[\w.$]+#\w+$/.test(t));
       if (!tests.length) throw new Error('No tests to run.');
@@ -1426,6 +1432,23 @@ Object.assign(Panel.prototype.handlers, {
       const suite = opts.suites.find((x) => x.file === suiteFile);
       if (!suite) throw new Error('Choose a suite file.');
       names = suite.classes;
+      // D83: only some of the suite's modules (<test> blocks): run a copy of the suite with just those, in target/ (the project's own files are not changed)
+      const want = Array.isArray(modules) ? suite.modules.filter((m) => modules.includes(m.name)) : null;
+      if (want && want.length < suite.modules.length) {
+        if (!want.length) throw new Error('Choose at least one module of the suite.');
+        chosenModules = want.map((m) => m.name); names = want.flatMap((m) => m.classes);
+        if (opts.suiteFixed) {
+          // the pom names its suite file itself, so Maven would ignore another one: run the modules' classes instead
+          if (names.some((n) => /\(all tests/.test(n))) throw new Error('This project\'s pom.xml names its suite file itself, and these modules list whole packages — the agent cannot run just them. Run the whole suite, or choose tests under "Individual tests".');
+          tests = [...new Set(names)];   // buildArgs: a test list wins over the suite file
+        } else {
+          const copyRel = `target/agent-suites/${path.basename(suite.file)}`;
+          const copy = path.join(fw.path, ...copyRel.split('/'));
+          fs.mkdirSync(path.dirname(copy), { recursive: true });
+          fs.writeFileSync(copy, RUN.filterSuite(fs.readFileSync(path.join(fw.path, suite.file), 'utf8'), chosenModules));
+          runSuiteFile = copyRel;
+        }
+      }
     }
     // what each selected test is about (its test case's title and module), and what a package wildcard contains
     const allCases = ctx.cases.load().cases; const texts = {};
@@ -1466,8 +1489,8 @@ Object.assign(Panel.prototype.handlers, {
     const tOn = LTTUNNEL.wanted(tInfo, (props || {})['mobile.lambdaTest.tunnel']);
     if (tOn && tInfo.kind === 'agent') Object.assign(allProps, { 'capability.lt:options.tunnel': 'true', 'capability.lt:options.tunnelName': tInfo.name });
     if (!tInfo || tInfo.kind !== 'team') delete allProps['mobile.lambdaTest.tunnel'];   // a team framework reads it (-Dmobile.lambdaTest.tunnel=false); others don't know it
-    const args = RUN.buildArgs({ suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, suiteProp: opts.suiteProp, tests, props: allProps });
-    if (mode !== 'tests') this.store.writeJson(ctx.id, 'run-settings.json', { mode, suiteFile, caseKeys, props, target: target === 'cloud' ? 'cloud' : 'local' });
+    const args = RUN.buildArgs({ suiteFile: mode === 'cases' || mode === 'tests' ? null : runSuiteFile, suiteProp: opts.suiteProp, tests, props: allProps });
+    if (!retryOf) this.store.writeJson(ctx.id, 'run-settings.json', { mode, suiteFile, modules: chosenModules, caseKeys, tests: mode === 'tests' ? tests : undefined, props, target: target === 'cloud' ? 'cloud' : 'local' });
     const d = this.lastDoctor || (this.lastDoctor = await doctor.diagnose({ toolsDir: this.toolsDir() }));
     if (!d.paths.maven) throw new Error('Maven is not available. Open "Computer setup" and press "Download Maven".');
     const prep = await this.mavenFor(fw.path, { clientId: ctx.id });
@@ -1477,7 +1500,7 @@ Object.assign(Panel.prototype.handlers, {
     // 0.10.5: a run on this computer gets a device to watch (Appium + emulator started when needed, emulator window in front)
     if (!cloud && String(allProps['mobile.lambdaTest'] || '') !== 'true') await this.prepareLocalDevice(allProps['android.udid']);
     const id = rs.newId(); const dir = rs.runDir(id);
-    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, tests: [], selected: names, retryOf: retryOf || null,
+    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, tests: [], selected: names, retryOf: retryOf || null,
       props: props || {}, command: `mvn ${args.join(' ')}`, framework: fw.path, sensitiveConfirmed: sensitive.length ? sensitive : null,
       target: cloud ? { kind: 'cloud', provider: ctx.client.cloud.provider, device: cloud.device, app: cloud.app } : { kind: 'local' } };
     // D66: the code this run used, so a failure can be compared with the last run where the test passed
@@ -1870,7 +1893,7 @@ Object.assign(Panel.prototype.handlers, {
   runsList() {
     const ctx = this.genCtx();
     return new RunStore(ctx.dir).list().slice(0, 100).map((r) => ({ id: r.id, startedAt: r.startedAt, durationMs: r.durationMs, status: r.status, totals: r.totals || null,
-      mode: r.mode, suiteFile: r.suiteFile, selected: Array.isArray(r.selected) ? r.selected.length : Number(r.selected) || (r.tests || []).length, running: runManager.isRunning(`${ctx.id}/${r.id}`) }));
+      mode: r.mode, suiteFile: r.suiteFile, modules: r.modules || null, selected: Array.isArray(r.selected) ? r.selected.length : Number(r.selected) || (r.tests || []).length, running: runManager.isRunning(`${ctx.id}/${r.id}`) }));
   },
 
   runDetail({ id }) {

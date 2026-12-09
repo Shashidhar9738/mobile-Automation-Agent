@@ -1217,7 +1217,9 @@
     if (P.error) return `${intro}<div class="help">${esc(P.error)}</div>`;
     if (P.noFramework) return `${intro}<div class="help">This client has no automation project yet. <button class="btn link" data-go="framework">Upload or create one</button>.</div>`;
     const unreviewed = P.openReviews ? `<div class="help">⚠ ${P.openReviews} change(s) to the project have not been reviewed yet. <button class="btn link" data-go="review">Open the Reviewer</button> — check them before you trust a run.</div>` : '';
-    const R = S.run || (S.run = { mode: (P.settings && P.settings.mode) || (P.automated.length ? 'cases' : 'suite'), sel: new Set((P.settings && P.settings.caseKeys) || []), props: { ...((P.settings && P.settings.props) || {}) }, suite: (P.settings && P.settings.suiteFile) || '', target: (P.settings && P.settings.target) || 'local' });
+    const R = S.run || (S.run = { mode: (P.settings && P.settings.mode) || (P.suites.length ? 'suite' : P.automated.length ? 'cases' : 'tests'), sel: new Set((P.settings && P.settings.caseKeys) || []), props: { ...((P.settings && P.settings.props) || {}) }, suite: (P.settings && P.settings.suiteFile) || '', target: (P.settings && P.settings.target) || 'local',
+      mods: P.settings && P.settings.modules ? new Set(P.settings.modules) : null, tsel: new Set((P.settings && P.settings.tests) || []) });
+    if (!R.tsel) R.tsel = new Set();
     if (S.runSelKeys) { R.mode = 'cases'; const want = new Set(S.runSelKeys); R.sel = new Set(P.automated.filter((x) => want.has(x.key)).map((x) => x.key)); S.runSelKeys = null; }
     const CL = P.cloud || {}; if (R.target === 'cloud' && !CL.configured) R.target = 'local';
     const onCloud = R.target === 'cloud';
@@ -1239,15 +1241,40 @@
       <button class="btn link" data-act="runRecheck">check again</button></div>
       ${!P.appium || !devs.length ? '<p class="small"><b>Run now</b> starts Appium and the emulator by itself when they are not running, and brings the emulator window to the front so you can watch the test.</p>' : ''}${!P.maven || !P.appium || !devs.length ? `<div class="help small">${!P.maven ? 'Maven is needed to run tests. ' : ''}${!P.appium ? 'Appium must be running for local devices — ' : ''}${!devs.length ? 'connect a phone (USB debugging on) or start the emulator — ' : ''}<button class="btn link" data-go="setup">Computer setup</button> can fix this with one click. ${P.generated ? '' : 'If your framework runs on a cloud device service (for example LambdaTest), Appium and a local device are not needed.'}</div>` : ''}</div>`;
     const suites = P.suites.map((x) => `<option value="${esc(x.file)}" ${R.suite === x.file ? 'selected' : ''}>${esc(x.file)} — ${x.classes.some((k) => /\(all tests/.test(k)) ? 'all tests in a package' : `${x.classes.length} test class(es)`}</option>`).join('');
+    // D83: what to run — a suite file (all of it, or some of its modules) · single test methods · test cases by ID
+    const play = (kind, val, title) => `<button class="btn link" data-act="runOne" data-kind="${kind}" data-val="${esc(val)}" title="${esc(title)}" ${running0 ? 'disabled' : ''}>▷</button>`;
+    const running0 = P.running || S.runActive;
+    const PT = P.projectTests || []; const nTests = PT.reduce((n, c) => n + c.methods.length, 0);
+    const tab = (m, label) => `<button class="btn ${R.mode === m ? '' : 'secondary'}" data-act="runTab" data-mode="${m}">${label}</button>`;
+    const curSuite = P.suites.find((x) => x.file === R.suite);
+    const modsOn = (m) => !R.mods || R.mods.has(m.name);
+    const suitePart = () => `<select id="runSuite"><option value="">— choose a suite file —</option>${suites}</select>
+      ${curSuite ? (curSuite.modules.length ? `<p class="small"><b>Modules in this suite</b> <span class="muted">(the &lt;test&gt; blocks of the XML) — untick the ones you do not want, or press ▷ to run just one. The suite's own parameters and listeners are kept.</span></p>
+        <div class="row"><button class="btn link" data-act="runModsAll">all modules</button><button class="btn link" data-act="runModsNone">none</button><span class="muted small">${curSuite.modules.filter(modsOn).length} of ${curSuite.modules.length} chosen</span></div>
+        <div class="table-wrap" data-css="max-height:280px;overflow:auto"><table class="small">${curSuite.modules.map((m) => `<tr><td><input type="checkbox" data-rmod="${esc(m.name)}" ${modsOn(m) ? 'checked' : ''}></td><td>${play('module', m.name, `Run only the module "${m.name}"`)}</td><td><b>${esc(m.name)}</b>${m.enabled ? '' : ' <span class="badge warn">switched off in the XML</span>'}</td><td class="muted">${esc(m.classes.map((c) => (/\(all tests/.test(c) ? `package ${c.split(' ')[0].replace(/\.\*$/, '')}` : c.split('.').pop())).slice(0, 6).join(', '))}${m.classes.length > 6 ? ` +${m.classes.length - 6} more` : ''}</td></tr>`).join('')}</table></div>`
+        : `<p class="muted small">${curSuite.suiteOfSuites ? 'This suite lists other suite files — choose one of those to pick modules.' : esc(curSuite.classes.slice(0, 12).join(', '))}</p>`) : ''}`;
+    const q = String(S.runQ || '').toLowerCase().trim();
+    const testsPart = () => {
+      if (!PT.length) return '<p class="muted small">No @Test methods found in the project.</p>';
+      const hit = (c, m) => !q || `${c.cls} ${m.name} ${m.description} ${(m.tc && `${m.tc.id} ${m.tc.title}`) || ''}`.toLowerCase().includes(q);
+      const rows = PT.map((c) => {
+        const ms = c.methods.filter((m) => hit(c, m)); if (!ms.length) return '';
+        const runnable = ms.filter((m) => m.enabled); const allOn = runnable.length && runnable.every((m) => R.tsel.has(`${c.cls}#${m.name}`));
+        return `<tr class="sel"><td><input type="checkbox" data-rcls="${esc(c.cls)}" ${allOn ? 'checked' : ''} ${runnable.length ? '' : 'disabled'}></td><td>${runnable.length ? play('class', c.cls, `Run every test in ${c.cls.split('.').pop()}`) : ''}</td><td colspan="2"><b>${esc(c.cls.split('.').pop())}</b> <span class="muted">${esc(c.cls.split('.').slice(0, -1).join('.'))} · ${c.methods.length} test(s)</span></td></tr>`
+          + ms.map((m) => { const k = `${c.cls}#${m.name}`; return `<tr><td data-css="padding-left:18px"><input type="checkbox" data-rtest="${esc(k)}" ${R.tsel.has(k) ? 'checked' : ''} ${m.enabled ? '' : 'disabled'}></td><td>${m.enabled ? play('test', k, `Run only ${m.name}`) : ''}</td>
+            <td><code>${esc(m.name)}</code>${m.enabled ? '' : ' <span class="badge warn">switched off (enabled = false)</span>'}</td><td>${m.tc ? `<b>${esc(m.tc.id)}</b> ` : ''}<span class="muted">${esc((m.description || (m.tc && m.tc.title) || '').slice(0, 90))}</span></td></tr>`; }).join('');
+      }).join('');
+      return `<div class="row"><input type="text" id="runQ" placeholder="Search tests: class, method, test case ID…" value="${esc(S.runQ || '')}" data-css="flex:1;max-width:420px"><button class="btn link" data-act="runTestsNone">clear</button><span class="muted small">${R.tsel.size} chosen · ${nTests} test(s) in ${PT.length} class(es)</span></div>
+        <div class="table-wrap" data-css="max-height:340px;overflow:auto"><table class="small">${rows || '<tr><td class="muted">No test matches the search.</td></tr>'}</table></div>
+        <p class="muted small">▷ runs that test (or class) straight away with the settings below. Tick several and press <b>Run now</b> to run them together.</p>`;
+    };
     const what = `<div class="card"><h3>1. What to run</h3>
-      <label class="row small"><input type="radio" name="runMode" value="cases" ${R.mode === 'cases' ? 'checked' : ''}> Test cases automated by the agent (${P.automated.length})</label>
-      <label class="row small"><input type="radio" name="runMode" value="suite" ${R.mode === 'suite' ? 'checked' : ''}> A suite file from the project (${P.suites.length})</label>
-      ${R.mode === 'cases' ? (P.automated.length ? `<div class="row"><button class="btn link" data-act="runSelAll">select all</button><button class="btn link" data-act="runSelNone">clear</button></div>
+      <div class="row">${tab('suite', `Suite (XML) · ${P.suites.length}`)}${tab('tests', `Individual tests · ${nTests}`)}${P.automated.length ? tab('cases', `Test cases by ID · ${P.automated.length}`) : ''}</div>
+      ${R.mode === 'suite' ? suitePart() : R.mode === 'tests' ? testsPart() : R.mode === 'cases' ? (P.automated.length ? `<div class="row"><button class="btn link" data-act="runSelAll">select all</button><button class="btn link" data-act="runSelNone">clear</button></div>
         ${categoryChips(P.categories, S.runCat || '', 'runCat')}
         <div class="table-wrap" data-css="max-height:240px;overflow:auto"><table class="small">${P.automated.filter((a) => !S.runCat || (a.categories || []).includes(S.runCat)).map((a) => `<tr><td><input type="checkbox" data-rsel="${esc(a.key)}" ${R.sel.has(a.key) ? 'checked' : ''}></td><td><b>${esc(a.id)}</b></td><td>${esc(a.title.slice(0, 70))}</td><td class="muted"><code>${esc(a.testClass.split('.').pop())}.${esc(a.method)}</code></td></tr>`).join('')}</table></div>`
         : '<p class="muted small">No test case has been automated yet (drafts cannot run). Use <button class="btn link" data-go="generator">Generate scripts</button>, or run a suite file.</p>')
-        : `<select id="runSuite"><option value="">— choose a suite file —</option>${suites}</select>
-        ${R.suite ? `<p class="muted small">${esc((P.suites.find((x) => x.file === R.suite) || { classes: [] }).classes.slice(0, 12).join(', '))}</p>` : ''}`}</div>`;
+        : ''}</div>`;
     const propRow = (pr) => {
       const list = pr.name === 'env' && P.environments.length ? P.environments : /udid|device/i.test(pr.name) ? devs.map((d) => d.udid) : [];
       return `<tr><td><code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
@@ -1278,7 +1305,7 @@
     if (!S.runs.length) return `${intro}<div class="empty">No runs yet. <button class="btn" data-go="execution">Run tests</button></div>`;
     const list = `<div class="card table-wrap"><table class="small"><tr><th>When</th><th>What</th><th>Result</th><th>Tests</th><th>Time</th><th></th></tr>
       ${S.runs.map((r) => { const b = RUN_BADGE[r.running ? 'running' : r.status] || ['', r.status]; const t = r.totals; return `<tr class="${S.runDetail && S.runDetail.id === r.id ? 'sel' : ''}"><td>${esc(new Date(r.startedAt).toLocaleString())}</td>
-        <td>${r.mode === 'cases' ? `${r.selected} chosen test(s)` : `<code>${esc(r.suiteFile || '')}</code>`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
+        <td>${r.mode === 'cases' || r.mode === 'tests' ? `${r.selected} chosen test(s)` : `<code>${esc(r.suiteFile || '')}</code>${r.modules ? ` <span class="muted">· ${r.modules.length === 1 ? `module ${esc(r.modules[0])}` : `${r.modules.length} modules`}</span>` : ''}`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
         <td>${t ? `${t.passed} ✓ · ${t.failed} ✗ · ${t.skipped} skipped` : '—'}</td><td>${dur(r.durationMs)}</td><td><button class="btn link" data-act="runOpen" data-id="${esc(r.id)}">open</button>${r.running ? '' : ` · <button class="btn link" data-act="runReport" data-id="${esc(r.id)}" title="The run's report in your browser">report</button>`}</td></tr>`; }).join('')}</table></div>`;
     return `${intro}${list}${S.runDetail ? runDetailCard(S.runDetail) : ''}`;
   };
@@ -1770,12 +1797,23 @@
           toast(`${r.added} locator(s) added for ${r.elements} element(s) on ${r.screens} screen(s)${r.skipped ? `, ${r.skipped} skipped` : ''}. Existing ones were kept. Next: Generate scripts.`); }); break; }
       case 'runSelAll': S.runPlan.automated.forEach((x) => S.run.sel.add(x.key)); render(); break;
       case 'runSelNone': S.run.sel.clear(); render(); break;
+      case 'runTab': S.run.mode = b.dataset.mode; S.runNeedsConfirm = null; render(); break;
+      case 'runModsAll': S.run.mods = null; render(); break;
+      case 'runModsNone': S.run.mods = new Set(); render(); break;
+      case 'runTestsNone': S.run.tsel.clear(); render(); break;
+      case 'runOne': // ▷ next to a module, class or test: choose just that, then run
+        if (b.dataset.kind === 'module') { S.run.mode = 'suite'; S.run.mods = new Set([b.dataset.val]); }
+        else if (b.dataset.kind === 'class') { const c = (S.runPlan.projectTests || []).find((x) => x.cls === b.dataset.val); S.run.mode = 'tests'; S.run.tsel = new Set(c ? c.methods.filter((m) => m.enabled).map((m) => `${c.cls}#${m.name}`) : []); }
+        else { S.run.mode = 'tests'; S.run.tsel = new Set([b.dataset.val]); }
+        S.runNeedsConfirm = null; // falls through to start the run
+      // eslint-disable-next-line no-fallthrough
       case 'runStart': {
         const R = S.run; document.querySelectorAll('[data-rprop]').forEach((el) => { R.props[el.dataset.rprop] = el.value; });
         const confirmSensitive = !!($('#runConfirm') && $('#runConfirm').checked);
+        const cur = (S.runPlan.suites || []).find((x) => x.file === R.suite);
         await act(async () => {
           try {
-            const r = await call('runStart', { mode: R.mode, suiteFile: R.suite, caseKeys: [...R.sel], props: R.props, confirmSensitive, target: R.target });
+            const r = await call('runStart', { mode: R.mode, suiteFile: R.suite, modules: R.mode === 'suite' && R.mods && cur ? cur.modules.map((m) => m.name).filter((n) => R.mods.has(n)) : undefined, tests: R.mode === 'tests' ? [...R.tsel] : undefined, caseKeys: [...R.sel], props: R.props, confirmSensitive, target: R.target });
             S.runNeedsConfirm = null; S.runLog = []; S.runCommand = r.command; S.runActive = r.id; S.runs = null; S.dash = null;
           } catch (e) { if (/I confirm/.test(e.message)) { S.runNeedsConfirm = e.message; return; } throw e; }
         }); break; }
@@ -1848,6 +1886,12 @@
     if (cp) { const i = Number(cp.dataset.cap); cp.checked ? S.capSel.add(i) : S.capSel.delete(i); return; }
     const rs = ev.target.closest('[data-rsel]');
     if (rs) { rs.checked ? S.run.sel.add(rs.dataset.rsel) : S.run.sel.delete(rs.dataset.rsel); return; }
+    const rm = ev.target.closest('[data-rmod]');
+    if (rm) { const cur = S.runPlan.suites.find((x) => x.file === S.run.suite); if (!S.run.mods) S.run.mods = new Set(cur ? cur.modules.map((m) => m.name) : []); rm.checked ? S.run.mods.add(rm.dataset.rmod) : S.run.mods.delete(rm.dataset.rmod); render(); return; }
+    const rt = ev.target.closest('[data-rtest]');
+    if (rt) { rt.checked ? S.run.tsel.add(rt.dataset.rtest) : S.run.tsel.delete(rt.dataset.rtest); render(); return; }
+    const rc = ev.target.closest('[data-rcls]');
+    if (rc) { const c = (S.runPlan.projectTests || []).find((x) => x.cls === rc.dataset.rcls); for (const m of (c ? c.methods : []).filter((x) => x.enabled)) rc.checked ? S.run.tsel.add(`${c.cls}#${m.name}`) : S.run.tsel.delete(`${c.cls}#${m.name}`); render(); return; }
     const g = ev.target.closest('[data-gsel]');
     if (g) { g.checked ? S.gen.sel.add(g.dataset.gsel) : S.gen.sel.delete(g.dataset.gsel); render(); return; }
     const cb = ev.target.closest('[data-sel]'); if (!cb) return;
@@ -1867,6 +1911,7 @@
     if (ev.target.dataset && ev.target.dataset.gsearch !== undefined) {
       S.gsq = S.gsq || {}; S.gsq[`${ev.target.dataset.gsearch}|${ev.target.dataset.target}`] = ev.target.value; S.refocus = ev.target.id; render(); return;
     }
+    if (ev.target.id === 'runQ') { S.runQ = ev.target.value; S.refocus = 'runQ'; render(); return; }
     if (ev.target.id === 'finderFilter') { S.finderFilter = ev.target.value; S.finderOpen = true; S.refocus = 'finderFilter'; render(); }
   });
   document.addEventListener('change', async (ev) => {
@@ -1883,7 +1928,7 @@
       const d = cloudDraft(); const x = (S.cloudDevs.devices || []).filter((v) => v.platform === (d.clPlat || 'android'))[Number(t.value)];
       if (x) { d.clDev = x.name; d.clVer = x.version; render(); }
     }
-    if (t.id === 'runSuite') { S.run.suite = t.value; S.runNeedsConfirm = null; render(); }
+    if (t.id === 'runSuite') { S.run.suite = t.value; S.run.mods = null; S.runNeedsConfirm = null; render(); }
     if (t.dataset && t.dataset.glink !== undefined && t.value) {
       const k = t.dataset.glink;
       await act(async () => { const upd = await call('genLink', { key: k, target: t.dataset.target, elementKey: t.value }); S.gen.analyses = S.gen.analyses.map((x) => (x.key === k ? upd : x)); S.gen.preview = null; });
