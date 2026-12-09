@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AppiumAUT>
+  <XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Acme Pay" label="Acme Pay" enabled="true" visible="true" accessible="false" x="0" y="0" width="390" height="844" index="0">
+    <XCUIElementTypeWindow type="XCUIElementTypeWindow" enabled="true" visible="true" accessible="false" x="0" y="0" width="390" height="844" index="0">
+      <XCUIElementTypeOther type="XCUIElementTypeOther" enabled="true" visible="true" accessible="false" x="0" y="0" width="390" height="844" index="0">
+        <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Welcome back" name="Welcome back" label="Welcome back" enabled="true" visible="true" accessible="true" x="20" y="180" width="350" height="34" index="0"/>
+        <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" value="Mobile number" name="Mobile number" label="Mobile number" enabled="true" visible="true" accessible="true" x="20" y="260" width="350" height="20" index="1"/>
+        <XCUIElementTypeTextField type="XCUIElementTypeTextField" name="msisdn_field" placeholderValue="e.g. 0612345678" enabled="true" visible="true" accessible="true" x="20" y="290" width="350" height="44" index="2"/>
+        <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="pin_field" enabled="true" visible="true" accessible="true" x="20" y="370" width="350" height="44" index="3"/>
+        <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="remember_switch" label="Remember me" value="0" enabled="true" visible="true" accessible="true" x="20" y="440" width="51" height="31" index="4"/>
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="login_button" label="Log in" enabled="true" visible="true" accessible="true" x="20" y="520" width="350" height="50" index="5"/>
+        <XCUIElementTypeActivityIndicator type="XCUIElementTypeActivityIndicator" name="spinner" enabled="true" visible="false" accessible="false" x="0" y="0" width="0" height="0" index="6"/>
+      </XCUIElementTypeOther>
+    </XCUIElementTypeWindow>
+  </XCUIElementTypeApplication>
+</AppiumAUT>

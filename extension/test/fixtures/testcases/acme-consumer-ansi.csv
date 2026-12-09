@@ -1,0 +1,12 @@
+Acme Consumer - Account Top-up test cases,,,,,,,,,,,
+,,,,,,,,,,,
+SI No,Module,Sub-module,Test Case ID,Description,Pre-requisite,Steps,Test Data,Expected,Priority,Polarity,Created
+1,Account Top-up,Recharge,ACME_TOPUP_01,To verify  the top-up screen opens ,User is registered (status SY1),"1. Launch the app
+2. Log in with valid mobile number and PIN
+3. Tap Account Top-up",User: SY1,Account Top-up screen is displayed,High,Positive,19/11/2026
+2,Account Top-up,Recharge,ACME_TOPUP_02,"To verify amount ? 10 & < 1,000 MAD is accepted",Logged in,Enter amount 500,Amount: 500,Next button is enabled,Medium,Boundary,
+3,Account Top-up,Confirm,ACME_TOPUP_03,Vérifier the full top-up flow,Logged in,Tap Next,,Summary screen is shown,High,Positive,
+,,,,,,Enter PIN,PIN: from test data,PIN accepted,,,
+,,,,,,Tap Confirm,,Top-Up Successful message is displayed,,,
+4,Account Top-up,Validation,ACME_TOPUP_04,To verify empty amount,Logged in,Leave amount empty and tap Next,,,Low,Negative,
+5,Account Top-up,Validation,ACME_TOPUP_04,Duplicate ID on purpose,Logged in,Tap Next,,Error shown,Low,Negative,

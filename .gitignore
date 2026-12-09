@@ -1,0 +1,29 @@
+# Public repository: only the clean code is published. Everything at the top level is ignored
+# unless listed below (client documents, specs and notes stay on this computer).
+/*
+!/.gitignore
+!/.githooks/
+!/LICENSE
+!/README.md
+!/extension/
+!/runtime/
+
+# build output
+node_modules/
+target/
+*.vsix
+*.zip
+extension/runtime/*.jar
+extension/standalone/intellij-plugin.jar
+
+# editor / OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store
+
+# local secrets and backups (never commit)
+.env
+*.env.local
+*.agent-backup

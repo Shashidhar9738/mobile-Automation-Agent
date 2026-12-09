@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse a commit when the secret scan finds a hardcoded credential (checklist E).
+node extension/scripts/scan-secrets.js . || { echo "Commit stopped: remove the secret(s) above or use env:NAME references."; exit 1; }

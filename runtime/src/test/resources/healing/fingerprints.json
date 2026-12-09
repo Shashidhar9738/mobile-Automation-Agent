@@ -1,0 +1,13 @@
+{
+  "Login button": {
+    "resourceId": "com.acme.pay:id/btn_login",
+    "accessibilityId": "Login",
+    "text": "Log in",
+    "className": "android.widget.Button",
+    "kindFamily": "tappable",
+    "nearbyLabel": "PIN",
+    "relX": 0.5,
+    "relY": 0.628,
+    "screenFingerprint": []
+  }
+}

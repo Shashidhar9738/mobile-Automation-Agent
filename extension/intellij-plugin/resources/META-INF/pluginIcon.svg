@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f6feb"/>
+      <stop offset="1" stop-color="#6e40c9"/>
+    </linearGradient>
+    <linearGradient id="scr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e8eefc"/>
+    </linearGradient>
+  </defs>
+  <!-- rounded tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <!-- phone -->
+  <rect x="70" y="36" width="104" height="184" rx="20" fill="#0d1b3e"/>
+  <rect x="78" y="52" width="88" height="148" rx="8" fill="url(#scr)"/>
+  <rect x="108" y="42" width="28" height="5" rx="2.5" fill="#33456e"/>
+  <!-- test steps on the screen -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="94" cy="78" r="8" fill="#2da44e"/>
+    <path d="M90 78l3 3 5-6" stroke="#fff" stroke-width="2.6" fill="none"/>
+    <rect x="108" y="74" width="46" height="8" rx="4" fill="#b6c3e3"/>
+    <circle cx="94" cy="106" r="8" fill="#2da44e"/>
+    <path d="M90 106l3 3 5-6" stroke="#fff" stroke-width="2.6" fill="none"/>
+    <rect x="108" y="102" width="36" height="8" rx="4" fill="#b6c3e3"/>
+    <circle cx="94" cy="134" r="8" fill="#2da44e"/>
+    <path d="M90 134l3 3 5-6" stroke="#fff" stroke-width="2.6" fill="none"/>
+    <rect x="108" y="130" width="42" height="8" rx="4" fill="#b6c3e3"/>
+  </g>
+  <!-- agent badge: play button = automated run -->
+  <circle cx="184" cy="184" r="44" fill="#ffffff"/>
+  <circle cx="184" cy="184" r="36" fill="#ff7a18"/>
+  <path d="M172 164 L204 184 L172 204 Z" fill="#ffffff"/>
+  <!-- spark = AI -->
+  <path d="M46 70 l6 14 14 6 -14 6 -6 14 -6 -14 -14 -6 14 -6z" fill="#ffd33d"/>
+  <path d="M206 44 l4 9 9 4 -9 4 -4 9 -4 -9 -9 -4 9 -4z" fill="#ffd33d" opacity=".9"/>
+</svg>

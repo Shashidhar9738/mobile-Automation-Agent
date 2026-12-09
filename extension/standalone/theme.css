@@ -1,0 +1,73 @@
+/* IntelliJ-like colours for the shared panel (the panel reads VS Code theme variables). Dark = Darcula/New UI dark, light = IntelliJ Light. */
+:root {
+  --vscode-font-family: "Inter", "Segoe UI", system-ui, sans-serif; --vscode-font-size: 13px; --vscode-editor-font-family: "JetBrains Mono", Consolas, monospace;
+  --vscode-foreground: #1f2328; --vscode-editor-foreground: #1f2328; --vscode-editor-background: #ffffff; --vscode-sideBar-background: #f7f8fa;
+  --vscode-panel-border: #ebecf0; --vscode-textLink-foreground: #2f6fde; --vscode-testing-iconPassed: #208a3c; --vscode-testing-iconFailed: #d63b3b;
+  --vscode-testing-iconSkipped: #818594; --vscode-textCodeBlock-background: #f2f3f5; --vscode-terminal-foreground: #1f2328; --vscode-terminal-background: #f7f8fa;
+  --vscode-list-inactiveSelectionBackground: #dfe1e5; --vscode-list-hoverBackground: #eef0f3; --vscode-list-activeSelectionForeground: #000000;
+  --vscode-list-activeSelectionBackground: #d4e2ff; --vscode-inputValidation-infoBorder: #3574f0; --vscode-inputValidation-infoBackground: #edf3ff;
+  --vscode-inputValidation-errorBorder: #e55765; --vscode-inputValidation-errorBackground: #fff4f5; --vscode-input-foreground: #1f2328;
+  --vscode-input-border: #c9ccd6; --vscode-input-background: #ffffff; --vscode-focusBorder: #3574f0; --vscode-editorWidget-background: #ffffff;
+  --vscode-editorWarning-foreground: #b07a00; --vscode-button-secondaryForeground: #1f2328; --vscode-button-secondaryBackground: #ebecf0;
+  --vscode-button-hoverBackground: #315fbd; --vscode-button-foreground: #ffffff; --vscode-button-background: #3574f0;
+  --sa-shadow: 0 8px 28px rgba(0, 0, 0, .18);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --vscode-foreground: #dfe1e5; --vscode-editor-foreground: #dfe1e5; --vscode-editor-background: #1e1f22; --vscode-sideBar-background: #2b2d30;
+    --vscode-panel-border: #393b40; --vscode-textLink-foreground: #548af7; --vscode-testing-iconPassed: #5fb865; --vscode-testing-iconFailed: #f75464;
+    --vscode-testing-iconSkipped: #868a91; --vscode-textCodeBlock-background: #2b2d30; --vscode-terminal-foreground: #dfe1e5; --vscode-terminal-background: #1e1f22;
+    --vscode-list-inactiveSelectionBackground: #393b40; --vscode-list-hoverBackground: #2e3033; --vscode-list-activeSelectionForeground: #ffffff;
+    --vscode-list-activeSelectionBackground: #2e436e; --vscode-inputValidation-infoBorder: #3574f0; --vscode-inputValidation-infoBackground: #25324d;
+    --vscode-inputValidation-errorBorder: #e55765; --vscode-inputValidation-errorBackground: #402929; --vscode-input-foreground: #dfe1e5;
+    --vscode-input-border: #4e5157; --vscode-input-background: #2b2d30; --vscode-focusBorder: #3574f0; --vscode-editorWidget-background: #2b2d30;
+    --vscode-editorWarning-foreground: #f2c55c; --vscode-button-secondaryForeground: #dfe1e5; --vscode-button-secondaryBackground: #393b40;
+    --vscode-button-hoverBackground: #366ace; --vscode-button-foreground: #ffffff; --vscode-button-background: #3574f0;
+    --sa-shadow: 0 8px 28px rgba(0, 0, 0, .5);
+  }
+}
+:root[data-theme="dark"] {
+    --vscode-foreground: #dfe1e5; --vscode-editor-foreground: #dfe1e5; --vscode-editor-background: #1e1f22; --vscode-sideBar-background: #2b2d30;
+    --vscode-panel-border: #393b40; --vscode-textLink-foreground: #548af7; --vscode-testing-iconPassed: #5fb865; --vscode-testing-iconFailed: #f75464;
+    --vscode-testing-iconSkipped: #868a91; --vscode-textCodeBlock-background: #2b2d30; --vscode-terminal-foreground: #dfe1e5; --vscode-terminal-background: #1e1f22;
+    --vscode-list-inactiveSelectionBackground: #393b40; --vscode-list-hoverBackground: #2e3033; --vscode-list-activeSelectionForeground: #ffffff;
+    --vscode-list-activeSelectionBackground: #2e436e; --vscode-inputValidation-infoBorder: #3574f0; --vscode-inputValidation-infoBackground: #25324d;
+    --vscode-inputValidation-errorBorder: #e55765; --vscode-inputValidation-errorBackground: #402929; --vscode-input-foreground: #dfe1e5;
+    --vscode-input-border: #4e5157; --vscode-input-background: #2b2d30; --vscode-focusBorder: #3574f0; --vscode-editorWidget-background: #2b2d30;
+    --vscode-editorWarning-foreground: #f2c55c; --vscode-button-secondaryForeground: #dfe1e5; --vscode-button-secondaryBackground: #393b40;
+    --vscode-button-hoverBackground: #366ace; --vscode-button-foreground: #ffffff; --vscode-button-background: #3574f0;
+    --sa-shadow: 0 8px 28px rgba(0, 0, 0, .5);
+}
+html, body { background: var(--vscode-editor-background); color: var(--vscode-foreground); }
+body { margin: 0; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+
+/* questions, notices and progress from the agent */
+.sa-layer { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+.sa-layer[hidden], .sa-progress[hidden] { display: none; }
+.sa-dialog { background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); border-radius: 8px;
+  box-shadow: var(--sa-shadow); max-width: 620px; width: 100%; padding: 18px 20px; max-height: 80vh; overflow: auto; }
+.sa-dialog.sa-warning { border-top: 3px solid var(--vscode-editorWarning-foreground); }
+.sa-dialog.sa-error { border-top: 3px solid var(--vscode-testing-iconFailed); }
+.sa-dialog-msg { white-space: pre-wrap; line-height: 1.45; }
+.sa-dialog-detail { white-space: pre-wrap; opacity: .8; margin-top: 8px; font-size: 12px; }
+.sa-input { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 6px 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border); border-radius: 4px; font: inherit; }
+.sa-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+.sa-buttons button { border: 0; border-radius: 4px; padding: 6px 14px; font: inherit; cursor: pointer; }
+.sa-primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.sa-primary:hover { background: var(--vscode-button-hoverBackground); }
+.sa-secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.sa-buttons button:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.sa-toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 1001; max-width: min(420px, calc(100vw - 32px)); }
+.sa-toast { position: relative; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--vscode-inputValidation-infoBorder);
+  border-radius: 6px; padding: 10px 30px 10px 12px; box-shadow: var(--sa-shadow); white-space: pre-wrap; }
+.sa-toast.sa-warning { border-left-color: var(--vscode-editorWarning-foreground); }
+.sa-toast.sa-error { border-left-color: var(--vscode-testing-iconFailed); }
+.sa-toast-detail { opacity: .8; font-size: 12px; margin-top: 4px; }
+.sa-x { position: absolute; top: 4px; right: 6px; background: none; border: 0; color: inherit; font-size: 16px; cursor: pointer; opacity: .7; }
+.sa-progress { position: fixed; left: 16px; bottom: 16px; z-index: 1001; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-panel-border);
+  border-radius: 6px; padding: 8px 12px; box-shadow: var(--sa-shadow); max-width: min(520px, calc(100vw - 32px)); }
+.sa-progress-row { display: flex; gap: 8px; align-items: center; }
+.sa-spinner { width: 12px; height: 12px; flex: none; border: 2px solid var(--vscode-panel-border); border-top-color: var(--vscode-button-background); border-radius: 50%; animation: sa-spin .8s linear infinite; }
+@keyframes sa-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sa-spinner { animation: none; } }

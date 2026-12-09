@@ -1,0 +1,5 @@
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+<suite name="Acme Consumer" parallel="none"><test name="Consumer"><classes>
+  <class name="tests.acme.Consumer.AcmeTopupTest"/>
+  <class name="tests.acme.Consumer.AcmeLoginTest"/>
+</classes></test></suite>

@@ -1,0 +1,33 @@
+<idea-plugin>
+  <id>com.mobileagent.intellij</id>
+  <name>Mobile Automation Agent</name>
+  <version>0.9.9</version>
+  <vendor>Shashidhar Yadala</vendor>
+  <idea-version since-build="241"/>
+  <description><![CDATA[
+    Turns your existing test cases into <b>Java + Appium + TestNG</b> scripts written in your team's own framework style,
+    runs them on an emulator, a phone or LambdaTest, and shows why a test failed. Also: a standard framework for teams
+    without one, a Framework Doctor that finds tests giving false confidence, a reviewer, a locator repository and
+    run history. Shown in the <b>Mobile Agent</b> tool window.
+    <br/><br/>Needs <b>Node.js 18+</b> on the computer. GitHub Copilot Chat in IntelliJ can use the agent's tools; the
+    in-panel AI steps need the VS Code version.
+  ]]></description>
+  <change-notes><![CDATA[Copy any framework layout for another client; LambdaTest tunnel login kept off the command line; new icon.]]></change-notes>
+  <depends>com.intellij.modules.platform</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="Mobile Agent" anchor="right" icon="/icons/mobileAgent.svg"
+                factoryClass="com.mobileagent.intellij.AgentToolWindowFactory"/>
+  </extensions>
+
+  <actions>
+    <group id="MobileAgent.Menu" text="Mobile Automation Agent" popup="true">
+      <add-to-group group-id="ToolsMenu" anchor="first"/>
+      <action id="MobileAgent.Open" class="com.mobileagent.intellij.OpenAgentAction" text="Open Mobile Automation Agent"
+              description="Show the Mobile Agent tool window"/>
+      <action id="MobileAgent.Generate" class="com.mobileagent.intellij.OpenAgentAction$Generate" text="Generate Scripts"/>
+      <action id="MobileAgent.Run" class="com.mobileagent.intellij.OpenAgentAction$Run" text="Run Tests"/>
+      <action id="MobileAgent.Finder" class="com.mobileagent.intellij.OpenAgentAction$Finder" text="Locator Finder"/>
+    </group>
+  </actions>
+</idea-plugin>

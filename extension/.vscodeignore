@@ -1,0 +1,7 @@
+test/**
+**/*.vsix
+.vscode/**
+node_modules/**
+scripts/**
+intellij-plugin/**
+**/*.zip

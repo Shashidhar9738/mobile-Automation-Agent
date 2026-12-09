@@ -1,0 +1,328 @@
+'use strict';
+/**
+ * Test-case understanding (chunks C22, C23).
+ * Turns a whole test case (preconditions, steps, test data, expected results) into a structured plan.
+ * Every step and check is labelled:
+ *   explicit           – clearly written in the test case
+ *   interpreted        – worked out by rules or Copilot from the wording (shown for review)
+ *   needs-confirmation – the agent will not guess; a person must answer the question
+ * Values are NEVER invented: they come from the step text, the Test data column, or the user's answer.
+ */
+
+const CATEGORY = { EXPLICIT: 'explicit', INTERPRETED: 'interpreted', CONFIRM: 'needs-confirmation' };
+const SECRET_WORDS = /\b(pin|password|passcode|otp|one[- ]time|cvv|secret|token)\b/i;
+
+/** "User: SY1\nAmount: 500; PIN = from test data" -> { user: 'SY1', amount: '500', pin: null } (null = not given) */
+function parseTestData(text) {
+  const out = {};
+  for (const part of String(text || '').split(/\n|;/)) {
+    const m = /^\s*([^:=]{1,40}?)\s*[:=]\s*(.*?)\s*$/.exec(part);
+    if (!m) continue;
+    const key = dataKey(m[1]); if (!key) continue;
+    const v = m[2].replace(/^["'](.*)["']$/, '$1');
+    out[key] = !v || /^(from test data|tbd|tba|n\/?a|todo|to be (provided|confirmed)|any|valid|-)$/i.test(v) ? null : v;
+  }
+  return out;
+}
+const dataKey = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+
+/** Split "Leave amount empty and tap Next" / "Enter PIN, then tap Confirm" into separate actions. */
+function splitCompound(step) {
+  return String(step).split(/\s*(?:,\s*then\s+|;\s*|\s+and then\s+|\s+then\s+|\s+and\s+(?=(?:tap|click|press|enter|type|select|choose|open|verify|check|scroll|swipe|wait|go|navigate|leave)\b))/i)
+    .map((s) => s.trim()).filter(Boolean);
+}
+
+const FILLER = /^(on|the|a|an|to|into|in)\s+/i;
+const TRAIL = /\s+(button|btn|link|tab|icon|option|menu item|menu|field|box|textbox|text box|input|checkbox|toggle|switch)$/i;
+function cleanTarget(t) {
+  let s = String(t || '').trim().replace(/[.!]+$/, '').replace(/^["'](.*)["']$/, '$1');
+  for (let i = 0; i < 3; i++) s = s.replace(FILLER, '');
+  const kind = (TRAIL.exec(s) || [])[1];
+  s = s.replace(TRAIL, '').trim();
+  return { name: s, kindHint: kind ? kind.toLowerCase() : null };
+}
+const quoted = (s) => { const m = /["“'‘]([^"”'’]+)["”'’]/.exec(s); return m ? m[1] : null; };
+
+/**
+ * Understand one action sentence.
+ * @returns {{action, target?, kindHint?, value?, valueFrom?, category, note?}}
+ */
+function parseAction(text, data) {
+  const s = String(text).trim().replace(/^\d+[.)]\s*/, '');
+  let m;
+  if (/^(launch|open|start|run|relaunch)\s+(the\s+)?(?:[\w&'-]+\s+){0,3}?(app|application)\b/i.test(s)) return { action: 'launch', category: CATEGORY.EXPLICIT, note: 'Done automatically before each test.' };
+  if ((m = /^(?:log ?in|login|sign ?in)\b(.*)$/i.exec(s))) {
+    return { action: 'login', category: CATEGORY.INTERPRETED, detail: m[1].trim(), note: 'Login is several actions (enter user, enter PIN/password, tap Log in). They are generated from the login screen.' };
+  }
+  if ((m = /^(?:leave|keep)\s+(?:the\s+)?(.+?)\s+(?:field\s+)?(?:empty|blank)$/i.exec(s))) {
+    const t = cleanTarget(m[1]);
+    return { action: 'clear', target: t.name, kindHint: 'field', category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:enter|type|input|fill(?:\s+in)?|key\s+in|provide|insert|write)\s+(.+?)\s+(?:in|into|on|for|in the|into the)\s+(?:the\s+)?(.+)$/i.exec(s))) {
+    const t = cleanTarget(m[2]);
+    return valueStep(t.name, m[1], data, s);
+  }
+  if ((m = /^(?:enter|type|input|fill(?:\s+in)?|key\s+in|provide|insert|write)\s+(?:the\s+|a\s+|an\s+)?(.+?)\s+(?:as|with|=|:)\s+["“']?(.+?)["”']?$/i.exec(s))) {
+    // "Enter Amount as 500", "Enter mobile number with 0612345678"
+    return valueStep(cleanTarget(m[1]).name, `"${m[2]}"`, data, s);
+  }
+  if ((m = /^(?:enter|type|input|fill(?:\s+in)?|key\s+in|provide|insert|write)\s+(?:the\s+|a\s+|an\s+)?(.+)$/i.exec(s))) {
+    // "Enter amount 500", "Enter valid PIN", "Enter PIN"
+    const ADJ = /^(valid|invalid|correct|incorrect|wrong|new)\s+/i;
+    const adjective = ADJ.exec(m[1]);
+    const rest = m[1].replace(ADJ, '');
+    const lit = quoted(rest) || (/^(.+?)\s+(-?\d[\d.,]*)$/.exec(rest) || [])[2];
+    const name = lit ? rest.replace(/["“'‘][^"”'’]+["”'’]/, '').replace(/\s+-?\d[\d.,]*$/, '').trim() : rest;
+    return valueStep(cleanTarget(name).name, lit ? `"${lit}"` : name, data, s, adjective);
+  }
+  if (/^(?:go|navigate|move)\s+(?:back|to the previous screen)$/i.test(s) || /^(?:press|tap|click)\s+(?:the\s+)?(?:device\s+|system\s+|phone\s+)?back(\s+button|\s+key)?$/i.test(s)) {
+    return { action: 'back', category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:tap|click|press|hit|select|choose|touch|open)\s+(?:on\s+)?(.+)$/i.exec(s))) {
+    const t = cleanTarget(m[1]);
+    return { action: 'tap', target: t.name, kindHint: t.kindHint, category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:go|navigate|move)\s+(?:back|to the previous screen)$/i.exec(s)) || /^(?:press|tap)\s+(?:the\s+)?(?:device\s+)?back(\s+button)?$/i.test(s)) {
+    return { action: 'back', category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:go|navigate|move)\s+to\s+(.+)$/i.exec(s))) {
+    const t = cleanTarget(m[1]);
+    return { action: 'tap', target: t.name, category: CATEGORY.INTERPRETED, note: `"Go to ${t.name}" is read as tapping "${t.name}". If the path has more taps, add them.` };
+  }
+  if ((m = /^(?:scroll|swipe)\s+(?:down\s+|up\s+)?(?:to|until)\s+(.+?)(?:\s+is\s+(?:visible|displayed|shown))?$/i.exec(s))) {
+    return { action: 'scrollTo', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^swipe\s+(up|down|left|right)\b/i.exec(s))) {
+    return { action: 'swipe', value: m[1].toLowerCase(), category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^scroll\s+(up|down|left|right)\b/i.exec(s))) {
+    const dir = m[1].toLowerCase(); const finger = { up: 'down', down: 'up', left: 'right', right: 'left' }[dir];
+    return { action: 'swipe', value: finger, category: CATEGORY.EXPLICIT, note: `Scrolling ${dir} = the finger moves ${finger}.` };
+  }
+  if ((m = /^(?:wait)\s+(?:for|until)\s+(?:the\s+)?(.+?)(?:\s+(?:to\s+)?(?:appear|is displayed|is shown|is visible|loads?))?$/i.exec(s))) {
+    return { action: 'waitFor', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:check|tick|enable|turn on)\s+(?:the\s+)?(.+?)(?:\s+checkbox|\s+switch|\s+toggle)?$/i.exec(s))) {
+    return { action: 'check', target: cleanTarget(m[1]).name, value: 'on', category: CATEGORY.EXPLICIT };
+  }
+  if ((m = /^(?:uncheck|untick|disable|turn off)\s+(?:the\s+)?(.+?)(?:\s+checkbox|\s+switch|\s+toggle)?$/i.exec(s))) {
+    return { action: 'check', target: cleanTarget(m[1]).name, value: 'off', category: CATEGORY.EXPLICIT };
+  }
+  // D59: steps that need no action ("Leave the mobile number and PIN empty") and the answer "nothing" / "skip"
+  if (/^(?:leave|keep)\s+.+\s+(?:empty|blank|unchanged|as it is|as is)[.!]*$/i.test(s) || /^(?:do nothing|nothing|no action|none|skip(?: this step)?)[.!]*$/i.test(s)) {
+    return { action: 'none', category: CATEGORY.EXPLICIT, note: 'Nothing to do on the device for this step.' };
+  }
+  if (/^(verify|check|validate|ensure|confirm|assert|observe|see)\b/i.test(s)) return { ...parseCheck(s.replace(/^\w+\s+(that\s+)?/i, '')), fromStep: true };
+  return { action: 'unknown', text: s, category: CATEGORY.CONFIRM, question: `What should the test do for: "${s}"?` };
+}
+
+// words that describe a value instead of being one ("Enter amount in the field")
+const DESCRIPTIVE = /^(?:value|values|amount|name|number|details?|data|text|pin|password|passcode|otp|code|email|it|them|this|that|something|anything|valid|invalid|correct|wrong|required|registered|username|user)$/i;
+function valueStep(target, rawValue, data, original, adjective) {
+  const key = dataKey(target);
+  const lit = quoted(rawValue) || (/^-?\d[\d.,]*$/.test(String(rawValue).trim()) ? String(rawValue).trim() : null);
+  const secret = SECRET_WORDS.test(target) || SECRET_WORDS.test(original);
+  const step = { action: 'type', target, kindHint: 'field', dataKey: key };
+  if (lit !== null) {
+    if (secret) return { ...step, value: null, valueFrom: 'confirm', category: CATEGORY.CONFIRM, question: `"${target}" looks secret, so it is never written into code. Give an environment variable name (e.g. env:ACME_QA_PIN).` };
+    return { ...step, value: lit, valueFrom: 'step', category: CATEGORY.EXPLICIT };
+  }
+  // D57: "Enter abcd in the mobile number field" — one unquoted word in the value position is the value itself (typed
+  // as written, marked "please check"); before, it fell through to the saved login and the test typed the real user
+  const token = String(rawValue).trim().replace(/[.!,;:]+$/, '');
+  const targetWords = String(target).toLowerCase().replace(/[.!,;:]+/g, '').split(/\s+/);
+  if (/^[^\s"'“”‘’]+$/.test(token) && !DESCRIPTIVE.test(token) && !targetWords.includes(token.toLowerCase())) {
+    if (secret) return { ...step, value: null, valueFrom: 'confirm', category: CATEGORY.CONFIRM, question: `"${target}" looks secret, so it is never written into code. Give an environment variable name (e.g. env:ACME_QA_PIN).` };
+    return { ...step, value: token, valueFrom: 'step', category: CATEGORY.INTERPRETED, note: `Types "${token}" exactly as written in the step.` };
+  }
+  const fromData = findData(data, key);
+  if (fromData && fromData.value) {
+    if (secret && !/^env:/.test(fromData.value)) return { ...step, value: null, valueFrom: 'confirm', category: CATEGORY.CONFIRM, question: `The test data has a literal value for "${target}". Secrets must be references: give an environment variable name (e.g. env:ACME_QA_PIN).` };
+    return { ...step, value: fromData.value, valueFrom: `test data "${fromData.key}"`, category: CATEGORY.EXPLICIT };
+  }
+  const adj = adjective ? adjective[1].toLowerCase() : null;
+  return { ...step, value: null, valueFrom: 'confirm', category: CATEGORY.CONFIRM, adjective: adj,
+    question: secret ? `Which ${adj ? `${adj} ` : ''}${target} should be used? Secrets are given as an environment variable name (e.g. env:ACME_QA_PIN).`
+      : `What ${adj ? `${adj} ` : ''}value should be entered in "${target}"? It is not in the step or the test data.` };
+}
+
+function findData(data, key) {
+  if (!data) return null;
+  if (key in data) return { key, value: data[key] };
+  const k = Object.keys(data).find((x) => key.includes(x) || x.includes(key));
+  return k ? { key: k, value: data[k] } : null;
+}
+
+/** Understand one expected-result sentence. */
+function parseCheck(text) {
+  const s = String(text).trim().replace(/^\d+[.)]\s*/, '').replace(/[.!]+$/, '');
+  let m;
+  const q = quoted(s);
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are|should be|must be|gets?)\s+(enabled|disabled|active|inactive|greyed out|grayed out)$/i.exec(s))) {
+    const on = /^(enabled|active)$/i.test(m[2]);
+    return { action: 'verifyEnabled', target: cleanTarget(m[1]).name, value: on, category: CATEGORY.EXPLICIT, expected: s };
+  }
+  if (q && /\b(message|text|error|title|label|toast|shows?|displays?|says?|reads?)\b/i.test(s)) {
+    return { action: 'verifyText', value: q, category: CATEGORY.EXPLICIT, expected: s };
+  }
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:screen|page|popup|pop-up|dialog)\s+(?:is|should be|gets?)\s+(?:displayed|shown|opened|visible|loaded)$/i.exec(s))) {
+    return { action: 'verifyScreen', target: cleanTarget(m[1]).name, category: CATEGORY.INTERPRETED, expected: s,
+      note: `Checked by finding the title or a typical element of the "${cleanTarget(m[1]).name}" screen.` };
+  }
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:message|text|toast|notification)\s+(?:is|are|should be|must be|gets?)\s+(?:displayed|shown|visible|present|seen)$/i.exec(s))) {
+    const v = m[1].trim();
+    // D56: "an invalid mobile number message", "a proper error message", "User stays … and a … message" describe a
+    // KIND of message (or hold two checks): its exact wording is not in the test case, so ask instead of inventing it
+    if (/^(?:an?|some|any|proper|appropriate|relevant|corresponding|suitable|valid)\s/i.test(v) || /\b(?:stays?|remains?|is|are|should|and)\b/i.test(v)) {
+      return { action: 'verifyOutcome', category: CATEGORY.CONFIRM, expected: s,
+        question: `Which exact message should the test look for ("${s}")? Type the text as the app shows it — the agent does not invent it.` };
+    }
+    return { action: 'verifyText', value: v, category: CATEGORY.EXPLICIT, expected: s };
+  }
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are|should be|must be|gets?)\s+(?:displayed|shown|visible|present|seen)$/i.exec(s))) {
+    return { action: 'verifyVisible', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT, expected: s };
+  }
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are|should be)\s+(?:not displayed|not shown|hidden|not visible|gone|dismissed|closed)$/i.exec(s))) {
+    return { action: 'verifyGone', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT, expected: s };
+  }
+  if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are)\s+(accepted|successful|completed|saved|updated)$/i.exec(s))) {
+    return { action: 'verifyOutcome', target: cleanTarget(m[1]).name, category: CATEGORY.CONFIRM, expected: s,
+      question: `How can the app show that "${s}"? Name the message or screen element that proves it (the agent will not invent the check).` };
+  }
+  return { action: 'verifyOutcome', category: CATEGORY.CONFIRM, expected: s,
+    question: `How should the test check: "${s}"? Name the message or element that proves it.` };
+}
+
+/** An answer to "how should this be checked?": a check sentence is understood; anything else is the exact text to find. */
+function checkFromAnswer(ans) {
+  const p = parseCheck(ans);
+  const target = p.action === 'verifyOutcome' ? { action: 'verifyText', value: ans.replace(/^["'](.*)["']$/, '$1'), target: undefined } : { action: p.action, target: p.target, value: p.value };
+  return { ...target, category: CATEGORY.EXPLICIT, answered: ans };
+}
+
+/** Find login credentials: test data first, then the client's saved answer, then this case's answer. */
+const USER_KEYS = ['username', 'user_name', 'mobile_number', 'mobile', 'msisdn', 'phone', 'phone_number', 'login', 'user_id', 'email', 'user'];
+const SECRET_KEYS = ['pin', 'password', 'passcode', 'mpin'];
+function loginCredentials(data, answers) {
+  const pick = (keys) => keys.map((k) => data[k]).find((v) => v);
+  const fromData = { user: pick(USER_KEYS) || null, secret: pick(SECRET_KEYS) || null };
+  const a = answers.case.login || answers.client.login || {};
+  const user = a.user || null;
+  const secret = a.secret || null;
+  return { user, secret, hint: fromData };
+}
+
+/** A field that clearly asks for the login user or PIN takes the client's saved login; never for "invalid"/"wrong"/other-person values. */
+const USER_FIELD = /\b(mobile(\s+number)?|msisdn|phone(\s+number)?|user\s*(name|id)?|username|login(\s+id)?|email)\b/i;
+function savedLoginValue(item, login) {
+  if (!login || !login.user || !/^env:[A-Za-z_][A-Za-z0-9_]*$/.test(login.secret || '')) return null;
+  if (item.adjective && item.adjective !== 'valid' && item.adjective !== 'correct') return null;
+  if (/\b(new|other|another|different|beneficiary|recipient|receiver|payee|merchant|agent|invalid|wrong|unregistered|incorrect|old|confirm)\b/i.test(item.text)) return null;
+  if (/\b(otp|one[- ]time|cvv|token)\b/i.test(item.target)) return null;
+  if (/\b(pin|password|passcode|mpin)\b/i.test(item.target)) return { value: login.secret, from: 'saved login PIN/password' };
+  if (USER_FIELD.test(item.target)) return { value: login.user, from: 'saved login user' };
+  return null;
+}
+
+/**
+ * Understand a whole test case.
+ * @param tc      stored case: { key, id, fields: {title, description, preconditions, steps, testData, expected}, steps: [] }
+ * @param answers { case: { [questionId]: answer }, client: { login: {user, secret}, ... } } — answers given by people
+ * Questions carry an id, so an answer can be saved and applied the next time the case is analysed.
+ */
+function analyzeCase(tc, answers = {}, opts = {}) {
+  const A = { case: answers.case || {}, client: answers.client || {} };
+  const f = tc.fields || {};
+  // the client's test data (Test cases page) is used by every case; the case's own test data wins, an empty/TBD value falls back
+  const own = parseTestData(f.testData); const shared = {};
+  for (const [k, v] of Object.entries(opts.clientData || {})) { const dk = dataKey(k); if (dk && v != null && String(v).trim()) shared[dk] = String(v).trim(); }
+  const data = { ...shared };
+  for (const [k, v] of Object.entries(own)) if (v != null || !(k in data)) data[k] = v;
+  const questions = [];
+  const ask = (qid, kind, text, scope = 'case') => { if (!questions.some((q) => q.qid === qid)) questions.push({ qid, kind, text, scope }); };
+
+  // steps
+  const steps = []; let n = 0;
+  for (const raw of (tc.steps && tc.steps.length ? tc.steps : String(f.steps || '').split(/\n+/).filter(Boolean))) {
+    n++;
+    const parts = splitCompound(raw);
+    parts.forEach((p, i) => {
+      const id = `${n}${parts.length > 1 ? `.${i + 1}` : ''}`;
+      let item = { n, sub: parts.length > 1 ? i + 1 : 0, id, text: p, original: raw, ...parseAction(p, data) };
+      if (item.action === 'unknown') {
+        const ans = A.case[`step:${id}`];
+        if (ans) item = { ...item, ...parseAction(ans, data), answered: ans };
+        if (item.action === 'unknown') { ask(`step:${id}`, 'step', item.question); item.category = CATEGORY.CONFIRM; }
+        else item.category = CATEGORY.EXPLICIT;
+      } else if (item.action === 'type' && item.category === CATEGORY.CONFIRM) {
+        const qid = `value:${item.dataKey}`;
+        const ans = A.case[qid] || A.client[qid];
+        const secret = SECRET_WORDS.test(item.target);
+        const saved = !ans && savedLoginValue(item, A.client.login);
+        if (ans && (!secret || /^env:[A-Za-z_][A-Za-z0-9_]*$/.test(ans))) Object.assign(item, { value: ans, valueFrom: 'your answer', category: CATEGORY.EXPLICIT, answered: ans });
+        else if (saved) Object.assign(item, { value: saved.value, valueFrom: saved.from, category: CATEGORY.INTERPRETED, note: `Uses the saved login (${saved.from}). Answer this step to use another value.` });
+        else ask(qid, secret ? 'secret' : 'value', item.question, secret ? 'client' : 'case');
+      } else if (item.action === 'verifyOutcome') {
+        const ans = A.case[`check:step${id}`];
+        // a step read as a check can really be an action ("Confirm Logout." = tap the confirm button): an answer
+        // like "Tap Yes" turns it back into that action
+        const asAction = ans && /^(tap|click|press|select|choose|enter|type|swipe|scroll)\b/i.test(ans.trim()) ? parseAction(ans, data) : null;
+        if (asAction && asAction.action !== 'unknown') Object.assign(item, asAction, { category: CATEGORY.EXPLICIT, answered: ans });
+        else if (ans) Object.assign(item, checkFromAnswer(ans));
+        else ask(`check:step${id}`, 'check', item.question);
+      }
+      steps.push(item);
+    });
+  }
+
+  // expected results
+  const lines = String(f.expected || '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const checks = lines.map((l, i) => {
+    const c = { i, text: l, ...parseCheck(l) };
+    if (c.category === CATEGORY.CONFIRM) {
+      const ans = A.case[`check:${i}`];
+      if (ans) return { ...c, ...checkFromAnswer(ans) };
+      ask(`check:${i}`, 'check', c.question);
+    }
+    return c;
+  });
+  if (!checks.length) {
+    const ans = A.case.expected;
+    if (ans) checks.push({ i: 0, text: ans, ...parseCheck(ans), category: CATEGORY.EXPLICIT, answered: ans, fromAnswer: true });
+    else ask('expected', 'check', 'This test case has no expected result. What should the test check at the end? (The agent never invents expected results.)');
+  }
+
+  // preconditions + login
+  const pre = String(f.preconditions || '').trim();
+  const stepLogin = steps.some((s) => s.action === 'login');
+  const preconditions = [];
+  if (pre) {
+    // "User is on the (main) Login screen" means NOT logged in; "on the Partial Login screen" needs a login first
+    const onLoginScreen = /\bon\s+(?:the\s+)?(?:main\s+)?log ?in\s+(?:screen|page)\b/i.test(pre) && !/logged\s*-?\s*in|signed in|authenticated/i.test(pre);
+    const isLogin = !onLoginScreen && /log(ged)?\s*-?\s*in|signed in|authenticated/i.test(pre);
+    preconditions.push(isLogin && !stepLogin ? { text: pre, action: 'login', category: CATEGORY.INTERPRETED }
+      : { text: pre, action: 'note', category: CATEGORY.INTERPRETED, note: isLogin ? 'Login happens in the steps.' : 'Kept as a comment: the agent does not prepare accounts or data on servers.' });
+  }
+  const needsLogin = stepLogin || preconditions.some((p) => p.action === 'login');
+  let login = null;
+  if (needsLogin) {
+    login = loginCredentials(data, A);
+    // an existing framework that already has its own login (learned house style) needs no credentials from us
+    const ok = !!opts.frameworkLogin || (login.user && login.secret && /^env:[A-Za-z_][A-Za-z0-9_]*$/.test(login.secret));
+    if (opts.frameworkLogin) login.byFramework = opts.frameworkLogin;
+    if (!ok) {
+      const hints = [login.hint.user && `test data says user "${login.hint.user}"`, login.hint.secret && 'the test data has a PIN/password value (secrets must be environment variables)'].filter(Boolean).join('; ');
+      ask('login', 'login', `Which user should log in, and which environment variable holds the PIN/password?${hints ? ` (${hints})` : ''} Your answer can be reused for all test cases of this client.`, 'client');
+    }
+    for (const x of [...preconditions, ...steps]) if (x.action === 'login') x.category = ok ? CATEGORY.INTERPRETED : CATEGORY.CONFIRM;
+  }
+
+  const items = [...preconditions, ...steps, ...checks];
+  const counts = { explicit: 0, interpreted: 0, 'needs-confirmation': 0 };
+  items.forEach((x) => { counts[x.category] = (counts[x.category] || 0) + 1; });
+  const targets = [...new Set(items.filter((x) => x.target).map((x) => x.target))];
+  return { key: tc.key, id: tc.id, title: f.title || f.description || '', description: f.description || '', module: f.module || '', priority: f.priority || '', type: f.type || '', data, login,
+    preconditions, steps, checks, questions, counts, targets, ready: questions.length === 0 };
+}
+
+module.exports = { analyzeCase, parseAction, parseCheck, parseTestData, splitCompound, cleanTarget, CATEGORY, dataKey };

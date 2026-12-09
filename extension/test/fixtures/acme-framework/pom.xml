@@ -1,0 +1,19 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.acme</groupId><artifactId>acme-parent</artifactId><version>1</version></parent>
+  <groupId>com.acme</groupId>
+  <artifactId>acme-mobile-automation</artifactId>
+  <properties>
+    <maven.compiler.source>11</maven.compiler.source>
+    <appium.version>8.6.0</appium.version>
+  </properties>
+  <dependencies>
+    <dependency><groupId>io.appium</groupId><artifactId>java-client</artifactId><version>${appium.version}</version></dependency>
+    <dependency><groupId>org.testng</groupId><artifactId>testng</artifactId><version>7.8.0</version></dependency>
+    <dependency><groupId>com.aventstack</groupId><artifactId>extentreports</artifactId><version>5.1.1</version></dependency>
+    <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.30</version></dependency>
+  </dependencies>
+  <build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId>
+    <configuration><suiteXmlFiles><suiteXmlFile>src/test/resources/testngXml/ALL.Acme.Consumer.xml</suiteXmlFile></suiteXmlFiles></configuration>
+  </plugin></plugins></build>
+</project>

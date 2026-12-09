@@ -1,0 +1,171 @@
+{
+  "name": "mobile-automation-agent",
+  "displayName": "Mobile Automation Agent",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1f3a8a",
+    "theme": "dark"
+  },
+  "description": "Turns your existing test cases into Java + Appium mobile automation: understands your current framework, finds screen elements, generates scripts, runs them. Uses your existing GitHub Copilot.",
+  "version": "0.10.6",
+  "publisher": "shashidhar-yadala",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.101.0",
+    "node": ">=18"
+  },
+  "categories": [
+    "Testing",
+    "AI"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mobileAgent.open",
+        "title": "Open",
+        "category": "Mobile Automation Agent",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "mobileAgent.copilotSelfTest",
+        "title": "Test GitHub Copilot (self-test)",
+        "category": "Mobile Automation Agent"
+      },
+      {
+        "command": "mobileAgent.uploadFramework",
+        "title": "Upload Existing Automation Framework",
+        "category": "Mobile Automation Agent"
+      },
+      {
+        "command": "mobileAgent.openSection",
+        "title": "Open Section",
+        "category": "Mobile Automation Agent"
+      }
+    ],
+    "configuration": {
+      "title": "Mobile Automation Agent",
+      "properties": {
+        "mobileAgent.homeDirectory": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder where client settings, scan results and generated work are kept. Empty = `~/MobileAutomationAgent`."
+        },
+        "mobileAgent.defaultLocatorForgeUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Address of your team's LocatorForge locator-extraction service (for example http://<server>:8000), used for new clients. Optional."
+        },
+        "mobileAgent.ai.maxRequestsPerDay": {
+          "type": "number",
+          "default": 300,
+          "minimum": 1,
+          "description": "Most GitHub Copilot requests this extension may make per day (answers reused from memory do not count)."
+        },
+        "mobileAgent.ai.maxTokensPerDay": {
+          "type": "number",
+          "default": 200000,
+          "minimum": 1000,
+          "description": "Token budget: most Copilot tokens (sent + received) this extension may use per day. A request that would pass it is stopped before it is sent."
+        },
+        "mobileAgent.ai.maxTokensPerRequest": {
+          "type": "number",
+          "default": 16000,
+          "minimum": 500,
+          "description": "Most tokens one Copilot request may send. Larger requests are stopped before they are sent (choose fewer test cases or a smaller file)."
+        },
+        "mobileAgent.openClientProject": {
+          "type": "string",
+          "enum": [
+            "explorer",
+            "newWindow",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Add the chosen client's project to this window's Explorer (the one added for the previous client is taken out).",
+            "Open the chosen client's project in its own VS Code window.",
+            "Do nothing."
+          ],
+          "default": "explorer",
+          "description": "What happens to the client's automation project when a client is chosen in the agent."
+        },
+        "mobileAgent.openAfterInstall": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the Mobile Automation Agent panel automatically the first time after the extension is installed or updated."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "mobileAgent",
+          "title": "Mobile Automation Agent",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "mobileAgent": [
+        {
+          "id": "mobileAgent.sections",
+          "name": "Sections"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "mobileAgent.sections",
+        "contents": "[Open Mobile Automation Agent](command:mobileAgent.open)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "mobileAgent.open",
+          "when": "view == mobileAgent.sections",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "mobileAgent.openSection",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "mobileAgent.open",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m"
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "mobileAgent.mcp",
+        "label": "Mobile Automation Agent"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "package": "node scripts/build-runtime.js && node intellij-plugin/build.js && npx --yes @vscode/vsce@3.2.1 package --allow-missing-repository",
+    "build-runtime": "node scripts/build-runtime.js",
+    "scan-secrets": "node scripts/scan-secrets.js"
+  },
+  "keywords": [
+    "appium",
+    "mobile testing",
+    "test automation",
+    "android",
+    "ios",
+    "testng",
+    "copilot",
+    "lambdatest",
+    "java"
+  ]
+}

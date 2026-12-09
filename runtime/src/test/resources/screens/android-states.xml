@@ -1,0 +1,42 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Several small screens in one file, separated so tests can pick them: see ScreenFixtures. -->
+<fixtures>
+<screen name="loading"><![CDATA[<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0" width="1080" height="2340">
+  <android.widget.FrameLayout class="android.widget.FrameLayout" package="com.acme.pay" bounds="[0,0][1080,2340]" displayed="true" enabled="true">
+    <android.widget.ProgressBar class="android.widget.ProgressBar" resource-id="com.acme.pay:id/progress" bounds="[490,1120][590,1220]" displayed="true" enabled="true" />
+    <android.widget.TextView class="android.widget.TextView" text="Please wait…" bounds="[340,1240][740,1300]" displayed="true" enabled="true" />
+  </android.widget.FrameLayout>
+</hierarchy>]]></screen>
+<screen name="pin-error-dialog"><![CDATA[<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0" width="1080" height="2340">
+  <android.widget.FrameLayout class="android.widget.FrameLayout" package="com.acme.pay" bounds="[0,0][1080,2340]" displayed="true" enabled="true">
+    <android.widget.TextView class="android.widget.TextView" resource-id="android:id/alertTitle" text="Login failed" bounds="[100,900][980,980]" displayed="true" enabled="true" />
+    <android.widget.TextView class="android.widget.TextView" resource-id="android:id/message" text="The PIN you entered is incorrect. 2 attempts left." bounds="[100,1000][980,1120]" displayed="true" enabled="true" />
+    <android.widget.Button class="android.widget.Button" resource-id="android:id/button1" text="OK" clickable="true" bounds="[780,1180][980,1280]" displayed="true" enabled="true" />
+  </android.widget.FrameLayout>
+</hierarchy>]]></screen>
+<screen name="offline"><![CDATA[<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0" width="1080" height="2340">
+  <android.widget.FrameLayout class="android.widget.FrameLayout" package="com.acme.pay" bounds="[0,0][1080,2340]" displayed="true" enabled="true">
+    <android.widget.TextView class="android.widget.TextView" resource-id="com.acme.pay:id/tv_error" text="No internet connection. Check your connection and try again." bounds="[60,1000][1020,1150]" displayed="true" enabled="true" />
+    <android.widget.Button class="android.widget.Button" resource-id="com.acme.pay:id/btn_retry" text="Retry" clickable="true" bounds="[340,1200][740,1320]" displayed="true" enabled="true" />
+  </android.widget.FrameLayout>
+</hierarchy>]]></screen>
+<screen name="home"><![CDATA[<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0" width="1080" height="2340">
+  <android.widget.FrameLayout class="android.widget.FrameLayout" package="com.acme.pay" bounds="[0,0][1080,2340]" displayed="true" enabled="true">
+    <android.widget.TextView class="android.widget.TextView" resource-id="com.acme.pay:id/greeting" text="Hello, Sara" bounds="[60,200][1020,280]" displayed="true" enabled="true" />
+    <android.widget.TextView class="android.widget.TextView" resource-id="com.acme.pay:id/balance" text="1,250.00 MAD" bounds="[60,300][1020,400]" displayed="true" enabled="true" />
+    <androidx.recyclerview.widget.RecyclerView class="androidx.recyclerview.widget.RecyclerView" resource-id="com.acme.pay:id/services" scrollable="true" bounds="[0,500][1080,2100]" displayed="true" enabled="true">
+      <android.widget.LinearLayout class="android.widget.LinearLayout" clickable="true" content-desc="Account Top-up" bounds="[0,500][1080,700]" displayed="true" enabled="true">
+        <android.widget.TextView class="android.widget.TextView" text="Account Top-up" bounds="[200,560][1020,640]" displayed="true" enabled="true" />
+      </android.widget.LinearLayout>
+      <android.widget.LinearLayout class="android.widget.LinearLayout" clickable="true" content-desc="Pay merchant" bounds="[0,700][1080,900]" displayed="true" enabled="true">
+        <android.widget.TextView class="android.widget.TextView" text="Pay merchant" bounds="[200,760][1020,840]" displayed="true" enabled="true" />
+      </android.widget.LinearLayout>
+    </androidx.recyclerview.widget.RecyclerView>
+    <android.widget.Button class="android.widget.Button" resource-id="com.acme.pay:id/btn_transfer" text="Send money" clickable="true" bounds="[60,2150][1020,2280]" displayed="true" enabled="false" />
+  </android.widget.FrameLayout>
+</hierarchy>]]></screen>
+</fixtures>

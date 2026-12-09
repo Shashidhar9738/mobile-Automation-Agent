@@ -1,0 +1,226 @@
+'use strict';
+/**
+ * Running tests (chunks C29, C30): works for frameworks created by the agent AND existing team ones.
+ * - Run options are discovered from the project itself: suite files, how the pom picks a suite (${suite},
+ *   ${testSuiteXml}...), and the -D settings the code reads (System.getProperty("env") ...).
+ * - Maven runs as a child process; output is streamed, kept in a log, and the run can be stopped.
+ * - Results come from TestNG's own testng-results.xml (+ surefire), and artifacts (Extent/Allure reports,
+ *   screenshots, healing records) created during the run are listed.
+ * Nothing in the project is changed by running.
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const { commandFor } = require('../env/doctor');
+
+const SENSITIVE = /(pay|payment|transfer|withdraw|deposit|delete|remove|top-?up|recharge|purchase|buy|sendmoney|send_money|cash|loan|placement|lock)/i;
+const IGNORE_PROPS = /^(user\.|java\.|os\.|file\.|line\.|path\.|sun\.|jdk\.|http\.|https\.|socksProxy|javax\.|awt\.|log4j|surefire\.|maven\.|webdriver\.|wdm\.)/;
+
+function walk(dir, filter, out = [], depth = 0) {
+  if (depth > 12) return out;
+  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    if (/^(\.git|node_modules|target|build|\.idea|\.gradle|out|bin)$/.test(e.name)) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, filter, out, depth + 1); else if (filter(p)) out.push(p);
+  }
+  return out;
+}
+const rel = (root, p) => path.relative(root, p).split(path.sep).join('/');
+
+/**
+ * What can be chosen before a run.
+ * @returns {{ suites: [{file, classes}], suiteProp: {name, base}|null, props: [{name, default, hint}], generated }}
+ */
+function discoverRunOptions(root, scan, { generated = false } = {}) {
+  const xmls = walk(root, (p) => p.endsWith('.xml') && !/pom\.xml$/i.test(p));
+  const suites = [];
+  for (const f of xmls) {
+    let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    if (!/<suite\b/i.test(t)) continue;
+    const live = t.replace(/<!--[\s\S]*?-->/g, '');
+    const classes = [...live.matchAll(/<class\s+name="([^"]+)"/g)].map((m) => m[1])
+      .concat([...live.matchAll(/<package\s+name="([^"]+)"/g)].map((m) => `${m[1].replace(/\.\*$/, '')}.* (all tests in this package)`));
+    suites.push({ file: rel(root, f), classes, name: (/<suite[^>]*\bname="([^"]*)"/.exec(t) || [])[1] || path.basename(f) });
+  }
+  // how the pom chooses the suite file: <suiteXmlFile>./src/test/resources/testngXml/${testSuiteXml}</suiteXmlFile>
+  let suiteProp = null;
+  for (const s of (scan && scan.build && scan.build.suitesInBuild) || []) {
+    const m = /^(.*?)\$\{([\w.-]+)\}(.*)$/.exec(s);
+    if (m) { suiteProp = { name: m[2], base: m[1].replace(/^\.\//, ''), suffix: m[3] }; break; }
+  }
+  // -D settings the project reads (System.getProperty("name", "default"))
+  const props = new Map();
+  for (const f of walk(path.join(root, 'src'), (p) => p.endsWith('.java'))) {
+    let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const m of t.matchAll(/System\.getProperty\(\s*"([\w.-]+)"\s*(?:,\s*("(?:[^"\\]|\\.)*"|[^)]*))?\)/g)) {
+      const name = m[1]; if (IGNORE_PROPS.test(name) || (suiteProp && name === suiteProp.name)) continue;
+      const def = m[2] && /^"/.test(m[2]) ? m[2].slice(1, -1) : '';
+      const p = props.get(name) || { name, default: '', uses: 0 }; p.uses++; if (def && !p.default) p.default = def; props.set(name, p);
+    }
+  }
+  if (generated) {
+    // agent-created frameworks read any setting through Config.get(), so the useful ones are listed here
+    for (const [name, hint] of [['env', 'environment (config/<env>.properties)'], ['platform', 'android or ios'], ['android.udid', 'which connected Android device'], ['ios.udid', 'which iOS device'], ['appium.url', 'Appium server address']]) {
+      if (!props.has(name)) props.set(name, { name, default: '', uses: 0, hint });
+      else props.get(name).hint = hint;
+    }
+  }
+  return { suites: suites.sort((a, b) => a.file.localeCompare(b.file)), suiteProp, props: [...props.values()].sort((a, b) => b.uses - a.uses).slice(0, 25), generated };
+}
+
+/** Maven arguments for a run. */
+function buildArgs({ suiteFile = null, suiteProp = null, tests = [], props = {} }) {
+  const args = ['-B', 'test'];
+  if (tests.length) {
+    // TestNG via surefire: Class#m1+m2,Other#m3 (overrides suite files)
+    const by = new Map(); for (const t of tests) { const [c, m] = t.split('#'); if (!by.has(c)) by.set(c, []); if (m) by.get(c).push(m); }
+    args.push(`-Dtest=${[...by.entries()].map(([c, ms]) => (ms.length ? `${c}#${ms.join('+')}` : c)).join(',')}`, '-Dsurefire.failIfNoSpecifiedTests=false');
+  } else if (suiteFile) {
+    if (suiteProp && suiteFile.startsWith(suiteProp.base) && suiteFile.endsWith(suiteProp.suffix || '')) {
+      args.push(`-D${suiteProp.name}=${suiteFile.slice(suiteProp.base.length, suiteFile.length - (suiteProp.suffix || '').length)}`);
+    } else args.push(`-Dsurefire.suiteXmlFiles=${suiteFile}`);
+  }
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || String(v).trim() === '') continue;
+    if (!/^[\w.:-]+$/.test(k)) throw new Error(`"${k}" is not a valid setting name.`);
+    // " and line breaks break the command line; % is read by Windows as a variable (MAA-005)
+    const bad = /[\r\n]/.test(String(v)) ? 'a line break' : String(v).includes('"') ? 'a double quote (")' : String(v).includes('%') ? 'a percent sign (%)' : null;
+    if (bad) throw new Error(`The value of "${k}" contains ${bad}, which is not allowed.${bad.includes('%') ? ' Write the number only, e.g. 50 instead of 50%.' : ''}`);
+    args.push(`-D${k}=${String(v).trim()}`);
+  }
+  return args;
+}
+
+/** "Class#method" of every failed test in a saved run (for "run the failed tests again"). */
+function failedTests(run) {
+  return [...new Set(((run && run.tests) || []).filter((t) => t.status === 'FAIL').map((t) => `${t.className}#${t.method}`))];
+}
+
+/** Words of a name: "AccountTopUpTest.verifyAmountIsAccepted" -> account top up test verify amount is accepted. */
+const wordsOf = (s) => String(s || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9؀-ۿ]+/).filter(Boolean);
+const RISKY_WORD = /^(pay|pays|paid|payment|payments|transfer\w*|withdraw\w*|deposit\w*|delete\w*|remove\w*|topup|recharge\w*|purchase\w*|buy|cash\w*|loan\w*|lock|unlock\w*|block\w*|deactivat\w*|beneficiar\w*|bill|bills|merchant\w*|refund\w*|placement|sendmoney)$/;
+const RISKY_PHRASE = /\b(send money|top up|change pin|reset pin|new pin|pin change|forgot pin|forget pin|close account|delete account|request to pay|confirm payment)\b/;
+/** True when a name or a text reads like it may move money, change a PIN or block/delete something. */
+function isSensitiveText(s) {
+  const w = wordsOf(s);
+  return w.some((x) => RISKY_WORD.test(x)) || RISKY_PHRASE.test(w.join(' '));
+}
+/**
+ * The selected tests that look like they may move money, change a PIN or delete data. The WHOLE name counts (package,
+ * class and method), plus the test case's own text, plus every test behind a package wildcard ("com.x.tests.*").
+ * A wildcard whose contents are unknown is treated as sensitive (ask rather than guess).
+ * @param names       selected classes / Class.method / package wildcards
+ * @param o.texts     { name: test case title + module } for the selected names
+ * @param o.classesOf (pkg) -> ["pkg.Class", "pkg.Class.method", case texts...] the tests inside a package
+ */
+function sensitiveTests(names, { texts = {}, classesOf = null } = {}) {
+  const out = new Set();
+  for (const n of names || []) {
+    const s = String(n);
+    const pkg = /\*/.test(s) ? s.replace(/\s*\(.*$/, '').replace(/\.\*$/, '').trim() : null;
+    const inside = pkg && classesOf ? classesOf(pkg) : [];
+    if ([s, texts[s] || '', ...inside].some(isSensitiveText) || (pkg && !inside.length)) out.add(s);
+  }
+  return [...out];
+}
+
+// ---------------------------------------------------------------- results
+
+const unxml = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&amp;/g, '&').trim();
+const attr = (tag, name) => { const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag); return m ? unxml(m[1]) : ''; };
+
+/** Parse TestNG's testng-results.xml (test methods only, configuration methods are left out unless they failed). */
+function parseTestngResults(xml) {
+  const tests = []; const config = [];
+  for (const cm of String(xml).matchAll(/<class\s+name="([^"]+)"\s*>([\s\S]*?)<\/class>/g)) {
+    const cls = cm[1];
+    for (const tm of cm[2].matchAll(/<test-method\b([^>]*?)(?:\/>|>([\s\S]*?)<\/test-method>)/g)) {
+      const a = tm[1]; const body = tm[2] || '';
+      const ex = /<exception\s+class="([^"]+)"[^>]*>([\s\S]*?)<\/exception>/.exec(body);
+      const r = {
+        className: cls, method: attr(a, 'name'), status: attr(a, 'status'), durationMs: Number(attr(a, 'duration-ms')) || 0,
+        startedAt: attr(a, 'started-at'), description: attr(a, 'description'),
+        error: ex ? { type: ex[1], message: unxml((/<message>([\s\S]*?)<\/message>/.exec(ex[2]) || [])[1] || '').slice(0, 2000), stack: unxml((/<full-stacktrace>([\s\S]*?)<\/full-stacktrace>/.exec(ex[2]) || [])[1] || '').slice(0, 6000) } : null,
+      };
+      if (/is-config="true"/.test(a)) { if (r.status === 'FAIL') config.push(r); continue; }
+      tests.push(r);
+    }
+  }
+  const totals = { total: tests.length, passed: tests.filter((t) => t.status === 'PASS').length, failed: tests.filter((t) => t.status === 'FAIL').length, skipped: tests.filter((t) => t.status === 'SKIP').length };
+  return { tests, config, totals };
+}
+
+/** Reports, screenshots and healing records written by the run (files changed after `since`). */
+function collectArtifacts(root, since) {
+  const fresh = (p) => { try { return fs.statSync(p).mtimeMs >= since - 2000; } catch { return false; } };
+  const all = (dir, filter) => { const out = []; const go = (d, depth) => { if (depth > 6) return; let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!/^(\.git|node_modules|classes|test-classes|generated-sources|generated-test-sources|maven-status|lib-repo)$/.test(e.name)) go(p, depth + 1); } else if (filter(p) && fresh(p)) out.push(p); } }; go(dir, 0); return out; };
+  const html = all(root, (p) => /\.html?$/i.test(p) && !/[\\/](src|docs?)[\\/]/i.test(p)).map((p) => ({ file: rel(root, p), kind: /surefire-reports/.test(p) ? 'TestNG/Surefire' : /allure/i.test(p) ? 'Allure' : /extent|htmlReports|MobileApp/i.test(p) ? 'Extent' : 'HTML' }));
+  const shots = all(root, (p) => /\.(png|jpe?g)$/i.test(p) && !/[\\/](src|surefire-reports|allure-report|testng-junit-results)[\\/]/.test(p)).slice(-60).map((p) => rel(root, p));
+  const healing = all(path.join(root, 'target', 'healing'), (p) => p.endsWith('.json')).map((p) => rel(root, p));
+  const allure = fs.existsSync(path.join(root, 'target', 'allure-results')) ? 'target/allure-results' : (fs.existsSync(path.join(root, 'allure-results')) ? 'allure-results' : null);
+  return { html: html.slice(0, 30), screenshots: shots, healing, allureResults: allure };
+}
+
+// ---------------------------------------------------------------- running
+
+/** Hide any value printed as accessKey / access_key / apiKey / password (with "=" or ":"), whoever prints it. */
+function redactKeys(s) {
+  return String(s).replace(/\b(access[_-]?key|api[_-]?key|secret[_-]?key|password|passwd)(["']?\s*[=:]\s*["']?)([^\s,;}"']+)/gi, (_m, k, sep) => `${k}${sep}****`);
+}
+
+class RunManager {
+  constructor() { this.active = new Map(); }
+
+  /**
+   * @param o.mvn, o.cwd, o.args, o.env, o.logFile
+   * @param o.redact   strings (e.g. a cloud access key) replaced by **** in the log and the live output
+   * @param o.onLines  (lines[]) => void — streamed output (batched)
+   * @returns {Promise<{code, cancelled}>}
+   */
+  start(id, o) {
+    const c = commandFor(o.mvn, o.args);
+    fs.mkdirSync(path.dirname(o.logFile), { recursive: true });
+    const log = fs.createWriteStream(o.logFile);
+    const child = spawn(c.file, c.args, { cwd: o.cwd, env: o.env, windowsHide: true, windowsVerbatimArguments: c.verbatim });
+    const entry = { child, cancelled: false };
+    this.active.set(id, entry);
+    let buf = ''; let batch = []; let timer = null;
+    const flush = () => { timer = null; if (batch.length && o.onLines) o.onLines(batch); batch = []; };
+    const onData = (d) => {
+      let s = d.toString();
+      for (const x of o.redact || []) {
+        if (!x) continue;
+        s = s.split(x).join('****');
+        // a framework may print the key shortened ("LT_abc123..." in Selenium's capabilities): its first part counts too
+        if (x.length >= 12) s = s.replace(new RegExp(`${x.slice(0, 8).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\w-]*(\\.\\.\\.)?`, 'g'), '****');
+      }
+      s = redactKeys(s);
+      log.write(s); buf += s;
+      const parts = buf.split(/\r?\n/); buf = parts.pop();
+      batch.push(...parts); if (!timer) timer = setTimeout(flush, 300);
+    };
+    child.stdout.on('data', onData); child.stderr.on('data', onData);
+    return new Promise((resolve) => {
+      const done = (code) => {
+        if (buf) batch.push(buf); flush(); log.end();
+        this.active.delete(id); resolve({ code, cancelled: entry.cancelled });
+      };
+      child.on('error', (e) => { log.write(`\n${e.message}\n`); done(-1); });
+      child.on('close', (code) => done(code));
+    });
+  }
+
+  /** Stop a run and everything it started (Maven, the JVM, ...). */
+  cancel(id) {
+    const e = this.active.get(id); if (!e) return false;
+    e.cancelled = true;
+    if (process.platform === 'win32') execFile('taskkill', ['/PID', String(e.child.pid), '/T', '/F'], () => {});
+    else { try { process.kill(-e.child.pid, 'SIGTERM'); } catch { e.child.kill('SIGTERM'); } }
+    return true;
+  }
+
+  isRunning(id) { return this.active.has(id); }
+}
+
+module.exports = { redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };

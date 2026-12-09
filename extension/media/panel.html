@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{csp}} data:; style-src {{csp}}; script-src 'nonce-{{nonce}}';" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="{{css}}" />
+<title>Mobile Automation Agent</title>
+</head>
+<body data-section="{{section}}">
+  <div class="app">
+    <nav class="nav" id="nav" aria-label="Sections"></nav>
+    <main class="main">
+      <div class="topbar">
+        <label class="client-pick">Client
+          <select id="clientSelect" aria-label="Active client"></select>
+        </label>
+        <span class="top-busy" id="topBusy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="topBusyText"></span></span>
+        <span class="muted" id="topInfo"></span>
+      </div>
+      <div id="toast" class="toast" role="status" hidden></div>
+      <section id="view"></section>
+    </main>
+  </div>
+  <script nonce="{{nonce}}" src="{{js}}"></script>
+</body>
+</html>
