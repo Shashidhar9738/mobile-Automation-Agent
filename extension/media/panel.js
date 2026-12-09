@@ -1279,7 +1279,7 @@
     const list = `<div class="card table-wrap"><table class="small"><tr><th>When</th><th>What</th><th>Result</th><th>Tests</th><th>Time</th><th></th></tr>
       ${S.runs.map((r) => { const b = RUN_BADGE[r.running ? 'running' : r.status] || ['', r.status]; const t = r.totals; return `<tr class="${S.runDetail && S.runDetail.id === r.id ? 'sel' : ''}"><td>${esc(new Date(r.startedAt).toLocaleString())}</td>
         <td>${r.mode === 'cases' ? `${r.selected} chosen test(s)` : `<code>${esc(r.suiteFile || '')}</code>`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
-        <td>${t ? `${t.passed} ✓ · ${t.failed} ✗ · ${t.skipped} skipped` : '—'}</td><td>${dur(r.durationMs)}</td><td><button class="btn link" data-act="runOpen" data-id="${esc(r.id)}">open</button></td></tr>`; }).join('')}</table></div>`;
+        <td>${t ? `${t.passed} ✓ · ${t.failed} ✗ · ${t.skipped} skipped` : '—'}</td><td>${dur(r.durationMs)}</td><td><button class="btn link" data-act="runOpen" data-id="${esc(r.id)}">open</button>${r.running ? '' : ` · <button class="btn link" data-act="runReport" data-id="${esc(r.id)}" title="The run's report in your browser">report</button>`}</td></tr>`; }).join('')}</table></div>`;
     return `${intro}${list}${S.runDetail ? runDetailCard(S.runDetail) : ''}`;
   };
   function runDetailCard(r) {
@@ -1288,7 +1288,9 @@
     const fails = tests.filter((x) => x.status === 'FAIL');
     const A = r.artifacts || { html: [], screenshots: [], healing: [] };
     const retry = fails.length && !r.running ? `<div class="row"><button class="btn secondary" data-act="runRetry" data-id="${esc(r.id)}" ${S.busy ? 'disabled' : ''}>Run the ${fails.length} failed test(s) again</button><span class="muted small">Same settings. Useful when a device or network hiccup caused the failure; a test that fails again is a real problem.</span></div>` : '';
-    return `<h2>Run ${esc(r.id)}</h2>
+    const tng = A.html.find((h) => /surefire-reports[\/]index.html$/.test(h.file));
+    const reportRow = r.running ? '' : `<div class="row"><button class="btn" data-act="runReport" data-id="${esc(r.id)}">Open the HTML report</button>${r.allure ? `<button class="btn secondary" data-act="runAllure" data-id="${esc(r.id)}">Open the Allure report</button>` : ''}${tng ? `<button class="btn secondary" data-act="runArtifact" data-id="${esc(r.id)}" data-file="${esc(tng.file)}">TestNG report</button>` : ''}<span class="muted small">opens in your browser · kept with this run, so you can send it to someone</span></div>`;
+    return `<h2>Run ${esc(r.id)}</h2>${reportRow}
       <div class="card"><p><span class="badge ${b[0]}">${esc(b[1])}</span> ${t ? `<b>${t.passed}</b> passed, <b>${t.failed}</b> failed, <b>${t.skipped}</b> skipped of ${t.total}` : ''} · ${dur(r.durationMs)} · started ${esc(new Date(r.startedAt).toLocaleString())}</p>
         <p class="muted small">Command: <code>${esc(r.command)}</code>${Object.keys(r.props || {}).length ? ` · settings: ${Object.entries(r.props).filter(([, v]) => v).map(([k, v]) => `<code>${esc(k)}=${esc(v)}</code>`).join(' ')}` : ''}</p>
         ${r.problem ? `<div class="help"><b>The run did not produce test results.</b> Usually the project did not compile, the device/Appium was not reachable, or a setting is missing. The important lines:<pre class="small" data-css="white-space:pre-wrap">${esc(r.problem)}</pre></div>` : ''}
@@ -1302,7 +1304,7 @@
         <p class="small"><b>${esc(x.error ? x.error.type.split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>${prevCode(r, x)}${x.error && x.error.stack ? `<details><summary class="small">technical details</summary><pre class="small" data-css="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(x.error.stack)}</pre></details>` : ''}</div>`).join('')}` : ''}
       ${tests.length ? `<div class="card table-wrap"><table class="small"><tr><th>Test case</th><th>Test method</th><th>Result</th><th>Time</th></tr>${tests.map((x) => { const tb = TEST_BADGE[x.status] || ['', x.status]; return `<tr><td>${esc(x.caseId || '—')}</td><td><code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code></td><td><span class="badge ${tb[0]}">${tb[1]}</span></td><td>${dur(x.durationMs)}</td></tr>`; }).join('')}</table></div>` : ''}
       <h3>Reports, screenshots and logs</h3><div class="card small">
-        ${A.html.length ? `<p>Reports made by the run: ${A.html.map((h) => `<button class="btn link" data-act="runArtifact" data-id="${esc(r.id)}" data-file="${esc(h.file)}">${esc(h.kind)}: ${esc(h.file.split('/').pop())}</button>`).join(' ')}</p>` : '<p class="muted">The run produced no HTML report.</p>'}
+        ${A.html.length ? `<p>Reports made by the run: ${A.html.filter((h) => !/[\/]old[\/]/.test(h.file)).map((h) => `<button class="btn link" data-act="runArtifact" data-id="${esc(r.id)}" data-file="${esc(h.file)}">${esc(h.kind)}: ${esc(h.file.split('/').pop())}</button>`).join(' ')}</p>` : '<p class="muted">The run produced no HTML report.</p>'}
         ${A.allureResults ? `<p>Allure results are in <code>${esc(A.allureResults)}</code>. To see the Allure report run <code>allure serve ${esc(A.allureResults)}</code> in the project (needs the Allure command-line tool).</p>` : ''}
         ${r.evidence && (r.evidence.dumps.length || r.evidence.healing.length) ? `<p>Screens kept with this run (element trees at the moment of failure — compare them with the screens recorded before): ${[...r.evidence.dumps.map((f) => ['dumps', f]), ...r.evidence.healing.filter((f) => /\.xml$/.test(f)).map((f) => ['healing', f])].map(([k, f]) => `<button class="btn link" data-act="runDump" data-id="${esc(r.id)}" data-kind="${k}" data-file="${esc(f)}">${esc(f)}</button>`).join(' ')}</p>` : ''}
         ${PHASE2 && A.healing.length ? `<p>${A.healing.length} self-healing record(s) — review them in <button class="btn link" data-go="healing">Self-healing</button>.</p>` : ''}
@@ -1789,6 +1791,8 @@
       case 'runStop': await act(async () => { await call('runStop', { id: S.runActive || S.runPlan.running }); }, 'Stopping…'); break;
       case 'runOpen': S.runShot = null; await act(async () => { S.runDetail = await call('runDetail', { id: b.dataset.id }); }); break;
       case 'runArtifact': await act(async () => { const r = await call('runArtifact', { id: b.dataset.id, file: b.dataset.file }); if (r.image) S.runShot = r.image; }); break;
+      case 'runReport': call('runReport', { id: b.dataset.id }).then(() => toast('The report opened in your browser.')).catch((e) => toast(e.message, true)); break;
+      case 'runAllure': toast('Opening the Allure report…'); call('runAllure', { id: b.dataset.id }).catch((e) => toast(e.message, true)); break;
       case 'runLogOpen': call('runOpenLog', { id: b.dataset.id }).catch((e) => toast(e.message, true)); break;
       case 'dashReload': S.dash = null; render(); loadDash(); break;
       case 'capAi': await act(async () => { S.capAi = await call('screenAskCopilot', { useScreenshot: b.dataset.shot === '1' }); if (S.capAi.screen && !S.capScreen) S.capScreen = S.capAi.screen; }); break;

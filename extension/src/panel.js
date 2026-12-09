@@ -42,6 +42,7 @@ const { LocatorRepo, SOURCES, humanize } = require('./gen/locatorRepo');
 const { learnStyle } = require('./gen/styleLearner');
 const { generateStyled } = require('./gen/styledCodegen');
 const RUN = require('./run/runner');
+const REPORT = require('./run/report');
 const { RunStore } = require('./run/runStore');
 const CODEHIST = require('./run/codeHistory');
 const CATS = require('./core/categories');
@@ -752,6 +753,15 @@ Panel.prototype.fillAppIdInProject = function fillAppIdInProject(clientId) {
     }
     return changed;
   } catch { return []; }
+};
+
+/** D82: write the run's own HTML report into the run's folder. */
+Panel.prototype.makeRunReport = function makeRunReport(ctx, rs, r, root) {
+  const db = ctx.cases.load(); const caseIds = {};
+  for (const t of r.tests || []) if (t.caseKey && db.cases[t.caseKey]) caseIds[t.caseKey] = db.cases[t.caseKey].id;
+  const shots = root ? REPORT.loadShots(root, (r.artifacts || {}).screenshots) : [];
+  REPORT.writeRunReport(rs.runDir(r.id), r, { clientName: (ctx.client && ctx.client.name) || '', shots, caseIds });
+  r.report = 'report.html';
 };
 
 Panel.prototype.caseDir = function caseDir() {
@@ -1527,8 +1537,12 @@ Object.assign(Panel.prototype.handlers, {
           r.locatorLearning = new LocatorRepo(this.store.dir(clientId)).learnFromUsage(JSON.parse(fs.readFileSync(usage, 'utf8')), nameToKey, id);
         }
       } catch { /* no usage data (e.g. an existing framework) */ }
+      // D82: this run's own Allure results (target/allure-results keeps earlier runs too) and its own HTML report
+      try { if (r.artifacts && r.artifacts.allureResults) { const n = REPORT.keepAllureResults(path.join(prep.cwd, r.artifacts.allureResults), path.join(dir, 'allure-results'), started); if (n) r.allure = { results: n }; } } catch { /* none */ }
+      try { this.makeRunReport(ctx, rs, r, prep.cwd); } catch { /* the run page still shows everything */ }
       rs.save(r);
       this.post({ type: 'runDone', clientId, clientName: ctx.client.name, id, status: r.status, totals: r.totals || null });
+      if (r.allure) REPORT.generateAllure(path.join(dir, 'allure-results'), path.join(dir, 'allure')).then((file) => { if (!file) return; const x = rs.get(id); if (x) { x.allure = { ...(x.allure || {}), report: 'allure/index.html' }; rs.save(x); } });
     });
     return { id, command: run.command };
   },
@@ -1874,6 +1888,30 @@ Object.assign(Panel.prototype.handlers, {
     const root = path.resolve(r.framework); const p = path.resolve(root, file);
     if (!p.startsWith(root + path.sep) || !fs.existsSync(p)) throw new Error('File not found in the project.');
     if (/\.(png|jpe?g)$/i.test(p)) return { image: `data:image/${/png$/i.test(p) ? 'png' : 'jpeg'};base64,${fs.readFileSync(p).toString('base64')}` };
+    await vscode.env.openExternal(vscode.Uri.file(p));
+    return { opened: true };
+  },
+
+  /** D82: open the run's own HTML report in the browser (made now for runs from before 0.10.10). */
+  async runReport({ id }) {
+    const ctx = this.genCtx(); const rs = new RunStore(ctx.dir); const r = rs.get(id); if (!r) throw new Error('Run not found.');
+    if (runManager.isRunning(`${ctx.id}/${id}`)) throw new Error('The run is still going — its report is made when it ends.');
+    const p = path.join(rs.runDir(id), 'report.html');
+    if (!fs.existsSync(p)) { this.makeRunReport(ctx, rs, r, null); rs.save(r); }
+    await vscode.env.openExternal(vscode.Uri.file(p));
+    return { opened: true };
+  },
+
+  /** D82: open the run's own Allure report; make it first if needed (needs the Allure command-line tool). */
+  async runAllure({ id }) {
+    const ctx = this.genCtx(); const rs = new RunStore(ctx.dir); const r = rs.get(id); if (!r) throw new Error('Run not found.');
+    const dir = rs.runDir(id); let p = path.join(dir, 'allure', 'index.html');
+    if (!fs.existsSync(p)) {
+      if (!fs.existsSync(path.join(dir, 'allure-results'))) throw new Error('This run has no Allure results of its own (runs from before version 0.10.10, or a framework without Allure). Open the HTML report instead.');
+      p = await REPORT.generateAllure(path.join(dir, 'allure-results'), path.join(dir, 'allure'));
+      if (!p) throw new Error('The Allure report could not be made. Install the Allure command-line tool (npm install -g allure-commandline; it needs Java), then try again.');
+      r.allure = { ...(r.allure || {}), report: 'allure/index.html' }; rs.save(r);
+    }
     await vscode.env.openExternal(vscode.Uri.file(p));
     return { opened: true };
   },
