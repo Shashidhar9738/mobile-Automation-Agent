@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { parseJava, callsIn, locatorsFromAnnotation } = require('./javaParse');
 
-const IGNORE_DIRS = new Set(['.git', 'target', 'build', 'out', 'node_modules', '.idea', '.vscode', '.gradle',
+const IGNORE_DIRS = new Set(['.git', '.mobile-agent', 'target', 'build', 'out', 'node_modules', '.idea', '.vscode', '.gradle',
   'allure-results', 'allure-report', 'test-output', 'reports', 'screenshots', 'logs', 'bin', '.settings']);
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;

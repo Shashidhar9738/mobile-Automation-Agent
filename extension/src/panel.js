@@ -1395,7 +1395,7 @@ Object.assign(Panel.prototype.handlers, {
     const p = this.pendingGen; if (!p || p.clientId !== this.activeId()) throw new Error('Please preview the code first.');
     const errors = lint(p.gen.files).filter((i) => i.level === 'error');
     if (errors.length) throw new Error(`The code breaks ${errors.length} rule(s) and was not written: ${errors[0].text}`);
-    const reviewId = this.reviewSnapshot('rules', `Generated ${p.keys.length} test case(s)`, (p.gen.cases || []).map((c) => c.id));
+    const reviewId = this.reviewSnapshot('rules', (p.styled ? `Generated ${p.keys.length} test case(s)` : `Generated ${p.keys.length} test case(s) — the classes of every test case are written again with them (they share page objects)`), (p.gen.cases || []).map((c) => c.id));
     if (p.styled) return { ...(await this.genWriteStyled(p)), reviewId };
     const profile = this.store.readJson(p.clientId, 'framework-profile.json') || {};
     const extra = [];

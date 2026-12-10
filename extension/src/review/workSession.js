@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const SKIP_DIRS = /^(\.git|node_modules|target|build|out|bin|\.idea|\.vscode|\.gradle|test-output|allure-results|allure-report|reports?|logs?|\.lambdatest|doctor-backups)$/i;
+const SKIP_DIRS = /^(\.git|\.mobile-agent|node_modules|target|build|out|bin|\.idea|\.vscode|\.gradle|test-output|allure-results|allure-report|reports?|logs?|\.lambdatest|doctor-backups)$/i;
 const TEXT = /\.(java|kt|properties|xml|json|feature|ya?ml|csv|md|txt|gradle)$/i;
 const MAX_FILE = 1024 * 1024;
 const MAX_FILES = 6000;
@@ -82,7 +82,9 @@ class ReviewStore {
       if (!manifest[rel]) out.push({ path: rel, status: 'added', before: null, after: buf.toString('utf8') });
       else if (manifest[rel] !== sha(buf)) out.push({ path: rel, status: 'modified', before: fs.readFileSync(this.beforePath(id, rel), 'utf8'), after: buf.toString('utf8') });
     }
-    for (const rel of Object.keys(manifest)) if (!now[rel]) out.push({ path: rel, status: 'deleted', before: fs.readFileSync(this.beforePath(id, rel), 'utf8'), after: null });
+    // folders a review never covers (also in copies made before they were skipped, e.g. .mobile-agent before 0.10.18)
+    const skipped = (rel) => rel.split('/').slice(0, -1).some((seg) => SKIP_DIRS.test(seg));
+    for (const rel of Object.keys(manifest)) if (!now[rel] && !skipped(rel)) out.push({ path: rel, status: 'deleted', before: fs.readFileSync(this.beforePath(id, rel), 'utf8'), after: null });
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 

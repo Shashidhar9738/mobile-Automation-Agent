@@ -45,3 +45,18 @@ test('0.10.18: Record gets the device ready and opens the app when it is not in 
     assert.ok(!calls.some((c) => /monkey/.test(c)), 'an app already in front is not restarted');
   } finally { doctor.run = run; }
 });
+
+test('0.10.19: reviews never cover the agent\'s own .mobile-agent folder (also in older copies)', () => {
+  const { ReviewStore, projectFiles } = require('../src/review/workSession');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maa-rv-')); const cdir = fs.mkdtempSync(path.join(os.tmpdir(), 'maa-rvc-'));
+  fs.mkdirSync(path.join(root, '.mobile-agent', 'old'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.mobile-agent', 'old', 'LoginPage.java'), 'class LoginPage {}');
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true }); fs.writeFileSync(path.join(root, 'src', 'A.java'), 'class A {}');
+  assert.deepStrictEqual(Object.keys(projectFiles(root)), ['src/A.java']);
+  const rs = new ReviewStore(cdir); const s = rs.begin({ root, origin: 'rules' });
+  // a copy made by an older version listed the folder: it is not reported as deleted
+  const mf = path.join(rs.sessionDir(s.id), 'manifest.json'); const m = JSON.parse(fs.readFileSync(mf, 'utf8')); m['.mobile-agent/old/LoginPage.java'] = 'x'; fs.writeFileSync(mf, JSON.stringify(m));
+  fs.rmSync(path.join(root, '.mobile-agent'), { recursive: true });
+  assert.deepStrictEqual(rs.changes(s.id), []);
+  fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(cdir, { recursive: true, force: true });
+});
