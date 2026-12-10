@@ -50,3 +50,19 @@ test('0.10.24: an answer can hold several actions ("Tap Language, then tap Engli
   const one = U.analyzeCase(tc, { case: { [`step:${q.id}`]: 'Select English' } }, {});
   assert.deepStrictEqual(one.steps.map((s) => s.target), ['English']);
 });
+
+test('0.10.25: LambdaTest runs grant Android permissions inside lt:options; the framework presses Allow and waits for a slow start', () => {
+  const CL = require('../src/integrations/cloud');
+  const cfg = { provider: 'lambdatest', username: 'qa', device: { name: 'Galaxy S25', platform: 'android', version: '15', real: true }, apps: { android: { appId: 'lt://APP1' } } };
+  const r = CL.runSetup(cfg, 'k3y-value', { generated: true, runName: 'R' });
+  assert.strictEqual(r.props['capability.lt:options.autoGrantPermissions'], 'true');
+  const SF = require('../src/generator/standardFramework');
+  const files = SF.generateStandardFramework({ clientName: 'Demo', clientId: 'demo', app: {} }).files;
+  const loc = files.find((f) => f.path.endsWith('/locators/Locator.java')).content;
+  assert.match(loc, /permissioncontroller:id\/permission_allow_button/);
+  assert.match(loc, /allowPermissionDialog\(d\);/);
+  const dm = files.find((f) => f.path.endsWith('/core/DriverManager.java')).content;
+  assert.match(dm, /app\.startSeconds/); assert.match(dm, /STARTED\.set/);
+  const bp = files.find((f) => f.path.endsWith('/core/BasePage.java')).content;
+  assert.doesNotMatch(bp, /driver, timeout/); assert.match(bp, /waitTime\(\)/);
+});

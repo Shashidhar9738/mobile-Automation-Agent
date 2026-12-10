@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const GENERATOR_VERSION = 6;
+const GENERATOR_VERSION = 7;
 /** The agent's runtime (self-healing) is shipped inside each project under lib-repo/, so no internet or setup is needed. */
 const { teamPom, TEAM } = require('./teamPom');
 const RUNTIME = { groupId: 'com.mobileagent', artifactId: 'mobile-agent-runtime', version: '0.1.0' };
@@ -287,6 +287,7 @@ public final class DriverManager {
 
     private static final Logger LOG = LoggerFactory.getLogger(DriverManager.class);
     private static final ThreadLocal<AppiumDriver> DRIVER = new ThreadLocal<>();
+    private static final ThreadLocal<Long> STARTED = new ThreadLocal<>();
 
     private DriverManager() {
     }
@@ -312,11 +313,25 @@ public final class DriverManager {
                 ? new AndroidDriver(url, withExtraCapabilities(androidOptions()))
                 : new IOSDriver(url, withExtraCapabilities(iosOptions()));
             DRIVER.set(driver);
+            STARTED.set(System.currentTimeMillis());
             return driver;
         } catch (SessionNotCreatedException e) {
             throw new IllegalStateException("Appium could not start the app. Check that Appium is running at " + url
                 + ", a device is connected, and the app id in config/" + Config.get("env") + ".properties is right.", e);
         }
+    }
+
+    /**
+     * While the app is still starting (splash screen) a wait lasts until app.startSeconds after launch (default 60),
+     * never less than the normal wait: Appium reports "started" as soon as the first screen opens.
+     */
+    public static Duration startGrace(Duration normal) {
+        Long started = STARTED.get();
+        if (started == null) {
+            return normal;
+        }
+        long left = Config.getInt("app.startSeconds", 60) * 1000L - (System.currentTimeMillis() - started);
+        return left > normal.toMillis() ? Duration.ofMillis(left) : normal;
     }
 
     public static void quit() {
@@ -328,6 +343,7 @@ public final class DriverManager {
             driver.quit();
         } finally {
             DRIVER.remove();
+            STARTED.remove();
         }
     }
 
@@ -526,6 +542,7 @@ public final class Locator {
                             }
                         }
                     }
+                    allowPermissionDialog(d);
                     return null;
                 });
             if (matched[0] > 0) {
@@ -543,6 +560,31 @@ public final class Locator {
             }
             throw new NoSuchElementException("Element '" + name + "' was not visible within " + timeout.getSeconds()
                 + " s. Tried: " + ways, e);
+        }
+    }
+
+    /** Android's own permission buttons ("Allow GMO to send you notifications?"): only these, never an app button. */
+    private static final List<By> PERMISSION_ALLOW = List.of(
+        By.id("com.android.permissioncontroller:id/permission_allow_button"),
+        By.id("com.android.permissioncontroller:id/permission_allow_foreground_only_button"),
+        By.id("com.android.packageinstaller:id/permission_allow_button"));
+
+    /**
+     * While an element is awaited, Android may show its own permission question over the app (cloud phones do not
+     * always grant permissions up front): press Allow so the test can go on. Off with -Dandroid.allowPermissionDialogs=false.
+     */
+    private static void allowPermissionDialog(org.openqa.selenium.WebDriver d) {
+        if (Platform.current() != Platform.ANDROID || "false".equalsIgnoreCase(System.getProperty("android.allowPermissionDialogs"))) {
+            return;
+        }
+        for (By allow : PERMISSION_ALLOW) {
+            for (WebElement button : d.findElements(allow)) {
+                if (button.isDisplayed()) {
+                    LOG.info("Android asked for a permission over the app: pressed Allow");
+                    button.click();
+                    return;
+                }
+            }
         }
     }
 
@@ -957,29 +999,34 @@ public abstract class BasePage {
         this.timeout = Duration.ofSeconds(Config.getInt("wait.seconds", 15));
     }
 
+    /** The normal wait; longer right after the app was launched (see DriverManager.startGrace). */
+    protected Duration waitTime() {
+        return DriverManager.startGrace(timeout);
+    }
+
     protected WebElement find(Locator locator) {
-        return locator.find(driver, timeout, "read");
+        return locator.find(driver, waitTime(), "read");
     }
 
     protected void tap(Locator locator) {
         log.info("Tap {}", locator.name());
-        WebElement element = locator.find(driver, timeout, "tap");
-        new WebDriverWait(driver, timeout).until(ExpectedConditions.elementToBeClickable(element)).click();
+        WebElement element = locator.find(driver, waitTime(), "tap");
+        new WebDriverWait(driver, waitTime()).until(ExpectedConditions.elementToBeClickable(element)).click();
     }
 
     protected void type(Locator locator, String text) {
         log.info("Type into {}", locator.name());
-        WebElement element = locator.find(driver, timeout, "type");
+        WebElement element = locator.find(driver, waitTime(), "type");
         element.clear();
         element.sendKeys(text);
     }
 
     protected String text(Locator locator) {
-        return locator.find(driver, timeout, "read").getText();
+        return locator.find(driver, waitTime(), "read").getText();
     }
 
     protected boolean isShown(Locator locator) {
-        return locator.isDisplayed(driver, timeout);
+        return locator.isDisplayed(driver, waitTime());
     }
 
     protected boolean isShown(Locator locator, Duration wait) {

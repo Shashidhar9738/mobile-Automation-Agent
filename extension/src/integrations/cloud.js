@@ -189,6 +189,8 @@ function runSetup(cfg, key, { generated, teamMobile, runName, platform } = {}) {
     const build = cfg.build || 'Mobile Automation Agent';
     if (p.id === 'lambdatest') {
       Object.assign(props, { [c('deviceName')]: dev.name, [c('platformName')]: plat, [c('isRealMobile')]: dev.real === false ? 'false' : 'true', [c('app')]: app, [c('build')]: build, [c('name')]: runName || 'Test run', [c('w3c')]: 'true', [c('username')]: `env:${p.env.user}`, [c('accessKey')]: `env:${p.env.key}` });
+      // LambdaTest reads this inside lt:options only: without it Android asks "Allow … notifications?" over the app
+      if (plat === 'android') props[c('autoGrantPermissions')] = 'true';
       if (dev.version) props[c('platformVersion')] = dev.version;
     } else if (p.id === 'browserstack') {
       Object.assign(props, { [c('deviceName')]: dev.name, [c('buildName')]: build, [c('sessionName')]: runName || 'Test run', [c('projectName')]: cfg.project || 'Mobile tests', [c('userName')]: `env:${p.env.user}`, [c('accessKey')]: `env:${p.env.key}` });

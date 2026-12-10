@@ -1484,6 +1484,7 @@ Object.assign(Panel.prototype.handlers, {
     const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
     const t = LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id });
     if (t.kind === 'none') return { ok: true, none: true };
+    if (t.kind === 'agent') t.name = `${t.name}-${Date.now().toString(36).slice(-6)}`;   // 0.10.25: never blocks the next run's name
     const bad = LTTUNNEL.problem(t); if (bad) throw new Error(bad);
     const key = await this.cloudKey(ctx.id, cfg.provider);
     const log = path.join(ctx.dir, 'tunnel-test.log'); try { fs.unlinkSync(log); } catch { /* first test */ }
@@ -1631,6 +1632,9 @@ Object.assign(Panel.prototype.handlers, {
     if (draftsChosen.length) allProps['maa.runDrafts'] = '*';   // only the tests named in -Dtest run, so * cannot switch on others
     if (cloud) { delete allProps['android.udid']; delete allProps['ios.udid']; }
     const tInfo = cloud && ctx.client.cloud.provider === 'lambdatest' ? LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id }) : null;
+    // 0.10.25: LambdaTest keeps a stopped tunnel's name taken for minutes ("already running"): the agent's own
+    // projects get a fresh name per run (a team framework's name is the team's and stays)
+    if (tInfo && tInfo.kind === 'agent') tInfo.name = `${tInfo.name}-${Date.now().toString(36).slice(-6)}`;
     const tOn = LTTUNNEL.wanted(tInfo, (props || {})['mobile.lambdaTest.tunnel']);
     if (tOn && tInfo.kind === 'agent') Object.assign(allProps, { 'capability.lt:options.tunnel': 'true', 'capability.lt:options.tunnelName': tInfo.name });
     if (!tInfo || tInfo.kind !== 'team') delete allProps['mobile.lambdaTest.tunnel'];   // a team framework reads it (-Dmobile.lambdaTest.tunnel=false); others don't know it
