@@ -982,6 +982,21 @@ Panel.prototype.restoreFramework = async function restoreFramework(root, clientI
   return written;
 };
 
+/**
+ * 0.10.20 (D91): the client's login for generated tests - answered on the Generate page, else taken from the client's
+ * test data ("mobile number" + "PIN" as env:NAME). null when neither is there.
+ */
+Panel.prototype.clientLogin = function clientLogin(id) {
+  const a = this.store.readJson(id, 'answers.json') || {};
+  const saved = (a.client || {}).login;
+  if (saved && (saved.user || saved.secret)) return saved;
+  return CG.loginFromClientData((this.store.readJson(id, 'testdata.json') || {}).values);
+};
+Panel.prototype.loginDefaults = function loginDefaults(id) {
+  const l = id ? this.clientLogin(id) : null;
+  return l ? { 'login.user': l.user, 'login.secret': l.secret } : {};
+};
+
 Panel.prototype.mavenFor = async function mavenFor(root, { clientId = null } = {}) {
   if (!fs.existsSync(path.join(root, 'pom.xml'))) await this.restoreFramework(root, clientId);
   if (!this.javaList || Date.now() - this.javaList.at > 5 * 60000) this.javaList = { at: Date.now(), list: await doctor.findJavas() };
@@ -1381,7 +1396,7 @@ Object.assign(Panel.prototype.handlers, {
       return a;
     });
     const gen = CG.generateScripts({ basePackage: profile.generator.basePackage, javaRoot: CG.javaRootFor(fw.path, profile.generator.basePackage), analyses, repo: db, links: ctx.links,
-      resolve: (p, sc) => ctx.repo.match(p, { screen: sc, db }), clientLogin: ctx.answers.client.login, otp: ctx.client.otp || null });
+      resolve: (p, sc) => ctx.repo.match(p, { screen: sc, db }), clientLogin: this.clientLogin(ctx.id), otp: ctx.client.otp || null });
     const selected = new Set(keys);
     gen.cases = gen.cases.filter((c) => selected.has(c.key));
     gen.unresolved = gen.unresolved.filter((u) => selected.has(u.caseKey) || u.caseKey === 'login');
@@ -1415,7 +1430,7 @@ Object.assign(Panel.prototype.handlers, {
     const merged = CG.mergeTestData(fs.existsSync(tdPath) ? fs.readFileSync(tdPath, 'utf8') : '', p.gen.testData);
     fs.writeFileSync(tdPath, merged.text);
     // 0.10.15: also every key the project's other tests read, so all of them can be filled in in that one file
-    if (fs.existsSync(path.join(p.root, '.mobile-agent', 'framework.json'))) CG.syncTestDataKeys(p.root);
+    if (fs.existsSync(path.join(p.root, '.mobile-agent', 'framework.json'))) CG.syncTestDataKeys(p.root, { defaults: this.loginDefaults(p.clientId) });
     let compile = { ran: false };
     const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() });
     if (d.paths.maven) {
@@ -1487,7 +1502,7 @@ Object.assign(Panel.prototype.handlers, {
     let testData = null;
     if (fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json'))) {
       try {
-        const td = CG.syncTestDataKeys(fw.path); const lines = fs.readFileSync(td.file, 'utf8').split(/\r?\n/);
+        const td = CG.syncTestDataKeys(fw.path, { defaults: this.loginDefaults(ctx.id) }); const lines = fs.readFileSync(td.file, 'utf8').split(/\r?\n/);
         const empty = lines.map((l, i) => ({ m: /^\s*([^#!\s][^=:]*?)\s*[=:]\s*$/.exec(l), line: i + 1 })).filter((x) => x.m).map((x) => ({ key: x.m[1], line: x.line }));
         testData = { file: path.relative(fw.path, td.file).replace(/\\/g, '/'), empty, added: td.added };
       } catch { /* not readable */ }
@@ -1540,7 +1555,7 @@ Object.assign(Panel.prototype.handlers, {
     }
     // 0.10.15: agent-made project — every test data key the tests read exists in testdata.properties (empty ones are listed to fill in)
     if (profile.source === 'generated' || fs.existsSync(path.join(fw.path, '.mobile-agent', 'framework.json'))) {
-      try { const td = CG.syncTestDataKeys(fw.path); if (td.added.length) vscode.window.showInformationMessage(`Added ${td.added.length} test data key(s) to testdata.properties to fill in: ${td.added.slice(0, 6).join(', ')}${td.added.length > 6 ? ' …' : ''}`); } catch { /* the run goes on */ }
+      try { const td = CG.syncTestDataKeys(fw.path, { defaults: this.loginDefaults(ctx.id) }); if (td.added.length) vscode.window.showInformationMessage(`Added ${td.added.length} test data key(s) to testdata.properties to fill in: ${td.added.slice(0, 6).join(', ')}${td.added.length > 6 ? ' …' : ''}`); } catch { /* the run goes on */ }
     }
     // 0.10.14: switched-off tests (DRAFT, @Test(enabled = false)) that were chosen run on request, through the RunDrafts hook — their code is not changed
     let draftsChosen = [];

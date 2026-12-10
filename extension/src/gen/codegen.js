@@ -521,7 +521,19 @@ function mergeTestData(existingText, entries) {
  * src/test/resources/testdata/testdata.properties (empty with a NEEDED comment when nobody has given it yet), so the
  * person can fill the values in that file. Values already there are never changed. Returns the keys added.
  */
-function syncTestDataKeys(root) {
+/**
+ * 0.10.20 (D91): the login from the client's test data (Test cases page): "mobile number" / "user name" for the user,
+ * "PIN" / "password" for the secret - the secret only as an env:NAME reference. { user, secret } or null.
+ */
+function loginFromClientData(values) {
+  const v = values || {}; const find = (re) => { const k = Object.keys(v).find((x) => re.test(String(x).trim())); return k ? String(v[k] || '').trim() : ''; };
+  const user = find(/^(login\s+)?(mobile(\s+number)?|phone(\s+number)?|msisdn|user(\s*name)?|user\s*id|login\s*id)$/i);
+  const secret = find(/^(login\s+)?(pin|m-?pin|password|passcode)$/i);
+  if (!user && !secret) return null;
+  return { user: user || '', secret: /^env:[A-Za-z_][A-Za-z0-9_]*$/.test(secret) ? secret : '' };
+}
+
+function syncTestDataKeys(root, { defaults } = {}) {
   const fs = require('fs'); const path = require('path');
   const keys = new Set();
   const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.java')) { const t = fs.readFileSync(p, 'utf8'); for (const m of t.matchAll(/\b(?:TestData\.get|RequiredData\.require)\s*\(([^)]*)\)/g)) for (const s of m[1].matchAll(/"((?:[^"\\]|\\.)+)"/g)) keys.add(s[1]); } } };
@@ -529,8 +541,17 @@ function syncTestDataKeys(root) {
   const file = path.join(root, 'src', 'test', 'resources', 'testdata', 'testdata.properties');
   const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const r = mergeTestData(before || '# Test data used by the tests, one key per value: <TEST_CASE_ID>.<name>=value\n# Secrets are never written here: use env:NAME and set the environment variable NAME.\n', Object.fromEntries([...keys].sort().map((k) => [k, null])));
+  // 0.10.20: empty keys get a value the person already gave elsewhere (e.g. the login from the client's test data);
+  // a key with a value is never changed; a secret-like key only takes an env:NAME reference
+  const filled = [];
+  for (const [k, val] of Object.entries(defaults || {})) {
+    const value = String(val || '').trim(); if (!value || /[\r\n]/.test(value)) continue;
+    if (SECRET_KEY.test(k) && !/^env:[A-Za-z_][A-Za-z0-9_]*$/.test(value)) continue;
+    const re = new RegExp(`^([ \\t]*${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*=)[ \\t]*$`, 'm');
+    if (re.test(r.text)) { r.text = r.text.replace(re, (m, a) => `${a}${value.replace(/\\/g, '\\\\')}`); filled.push(k); }
+  }
   if (r.text !== before) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, r.text); }
-  return { file, added: r.added, changed: r.text !== before };
+  return { file, added: r.added, filled, changed: r.text !== before };
 }
 
 /**
@@ -657,4 +678,4 @@ function removeStaleGenerated(root, keep, isGeneratedCode) {
   return removed;
 }
 
-module.exports = { javaRootFor, resetGenerated, tapElementFor, screenTarget, knownScreen, screenProof, makeNavigator, generatedFiles, agentOwnedFiles, removeStaleGenerated, BEFORE_LOGIN, behindLogin, elementFor, needsImplicitLogin, isToggle, FILL_IN, fillIn, generateScripts, findLoginElements, mergeTestData, syncTestDataKeys, writeGenerated, pascal, camel, constName, javaStr, sameScreen };
+module.exports = { loginFromClientData, javaRootFor, resetGenerated, tapElementFor, screenTarget, knownScreen, screenProof, makeNavigator, generatedFiles, agentOwnedFiles, removeStaleGenerated, BEFORE_LOGIN, behindLogin, elementFor, needsImplicitLogin, isToggle, FILL_IN, fillIn, generateScripts, findLoginElements, mergeTestData, syncTestDataKeys, writeGenerated, pascal, camel, constName, javaStr, sameScreen };
