@@ -270,6 +270,11 @@ function generateStyled(o) {
       if (s.action === 'unknown') { note(`NOT AUTOMATED YET: "${s.text}" — answer the question in the agent to generate this step.`); continue; }
       if (s.action === 'verifyOutcome') { note(`CHECK NOT AUTOMATED YET: "${s.text}"`); continue; }
       if (s.action && s.action.startsWith('verify')) { emitCheck(s); continue; }
+      if (s.action === 'enterKey') {
+        if (S.driver) lines.push(`${S.driver.owner}.${S.driver.field}.switchTo().activeElement().sendKeys(org.openqa.selenium.Keys.ENTER);   // ${s.text}`);
+        else { reasons.push('no driver field found for "press Enter"'); note(`NOT AUTOMATED YET: ${s.text}`); }
+        continue;
+      }
       if (s.action === 'back') {
         if (S.driver) lines.push(`${S.driver.owner}.${S.driver.field}.navigate().back();   // ${s.text}`);
         else { reasons.push('no driver field found for "go back"'); note(`NOT AUTOMATED YET: ${s.text}`); }

@@ -2397,6 +2397,10 @@ Object.assign(Panel.prototype.handlers, {
     // a tap on a field right before typing into it is part of typing
     steps = steps.filter((s, i) => !(s.kind === 'tap' && steps[i + 1] && steps[i + 1].kind === 'type' && steps[i + 1].name === s.name));
     if (!steps.length) throw new Error('No steps were recorded yet: tap elements in the list, type, or use Back / Scroll while recording.');
+    // Keys and scrolls alone are not a test: they would replace the sheet's steps with nothing that can be checked.
+    if (!steps.some((s) => s.kind === 'tap' || s.kind === 'type')) {
+      throw new Error(`Only ${steps.map((s) => `"${s.text}"`).join(', ')} was recorded — no tap and no typed value, so the test case's own steps are kept. Tap the elements (in the list or on the screenshot) and type the values, then stop again, or press Discard.`);
+    }
     const ctx = this.genCtx(); const key = R.caseKey;
     if (!ctx.cases.load().cases[key]) throw new Error('That test case is not there any more.');
     const db = ctx.repo.load(); const links = ctx.links; const answers = ctx.answers;

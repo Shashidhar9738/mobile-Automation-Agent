@@ -31,3 +31,10 @@ test('0.10.22: LambdaTest lists its devices; the saved phone is checked against 
   assert.ok(CLOUD.matchDevice(LIST, { name: 'Anything', platform: 'android', real: false }).ok);
   assert.ok(CLOUD.matchDevice([], { name: 'Anything', platform: 'android' }).ok);
 });
+
+test('0.10.22: "Press Enter" is the keyboard key, not an element called "Enter"', () => {
+  const U = require('../src/gen/understand');
+  for (const t of ['Press Enter', 'press the Enter key', 'Hit return', 'Tap the Done key']) assert.strictEqual(U.parseAction(t, {}).action, 'enterKey', t);
+  assert.strictEqual(U.parseAction('Tap Done', {}).action, 'tap');
+  assert.strictEqual(U.parseAction('Tap "Enter"', {}).action, 'tap');
+});

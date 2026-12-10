@@ -84,6 +84,10 @@ function parseAction(text, data) {
   if (/^(?:go|navigate|move)\s+(?:back|to the previous screen)$/i.test(s) || /^(?:press|tap|click)\s+(?:the\s+)?(?:device\s+|system\s+|phone\s+)?back(\s+button|\s+key)?$/i.test(s)) {
     return { action: 'back', category: CATEGORY.EXPLICIT };
   }
+  // The keyboard's Enter key (what the recorder writes as "Press Enter"); "Tap Done" stays a tap on a button.
+  if (/^(?:press|hit)\s+(?:the\s+)?(?:keyboard\s+)?(?:enter|return)(?:\s+key)?$/i.test(s) || /^(?:press|tap|hit)\s+(?:the\s+)?(?:keyboard\s+)?(?:enter|return|done|search|go)\s+key$/i.test(s)) {
+    return { action: 'enterKey', category: CATEGORY.EXPLICIT };
+  }
   if ((m = /^(?:tap|click|press|hit|select|choose|touch|open)\s+(?:on\s+)?(.+)$/i.exec(s))) {
     const t = cleanTarget(m[1]);
     return { action: 'tap', target: t.name, kindHint: t.kindHint, category: CATEGORY.EXPLICIT };

@@ -222,6 +222,7 @@ function generateScripts(o) {
       }
       if (s.action === 'none') { note(`No action needed: ${s.text}`); continue; }
       if (s.action === 'unknown') { note(`NOT AUTOMATED YET: "${s.text}" — answer the question in the agent to generate this step.`); continue; }
+      if (s.action === 'enterKey') { lines.push(`DriverManager.get().switchTo().activeElement().sendKeys(org.openqa.selenium.Keys.ENTER);   // ${s.text}`); continue; }
       if (s.action === 'back') { lines.push(`DriverManager.get().navigate().back();   // ${s.text}`); continue; }
       if (s.action === 'swipe') { lines.push(`GestureUtils.swipe(DriverManager.get(), ${javaStr(s.value)});   // ${s.text}`); continue; }
       if (s.action === 'verifyOutcome') { note(`CHECK NOT AUTOMATED YET: "${s.text}"`); continue; }
