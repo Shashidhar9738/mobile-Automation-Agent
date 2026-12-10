@@ -29,7 +29,7 @@ const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
 const SPEED = require('./env/deviceSpeed');
 const REC = require('./gen/recorder');
-const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE } = require('./generator/standardFramework');
+const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE, restoreMissingFramework } = require('./generator/standardFramework');
 const { cloneFramework, copyFrameworkAsIs, writeClone, inheritStyle, addHealing } = require('./generator/frameworkClone');
 const U = require('./gen/understand');
 const AI = require('./gen/aiUnderstand');
@@ -956,7 +956,34 @@ Panel.prototype.ensureDraftHook = function ensureDraftHook(root) {
   return true;
 };
 
+/**
+ * 0.10.18 (D90): an agent-made project whose framework files are gone (pom.xml, config, core...) gets them back - only the
+ * missing ones, after the person agrees. Returns the restored paths ([] when nothing was missing or the person said no).
+ */
+Panel.prototype.restoreFramework = async function restoreFramework(root, clientId, { ask = true } = {}) {
+  const c = this.store.get(clientId || this.activeId()) || {};
+  if (!c.framework || c.framework.sourceType !== 'generated' || !root || !fs.existsSync(root)) return [];
+  let java = 17;
+  try { const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() }); java = Number((/Java (\d+)/.exec((d.checks.find((x) => x.key === 'java') || {}).found || '') || [])[1]) || 17; } catch { /* default */ }
+  const app = ((c.projects || [])[0] || {}).apps ? (c.projects[0].apps[0] || {}) : {};
+  const result = generateStandardFramework({ clientName: c.name, clientId: c.id, javaVersion: java, app, environments: c.environments });
+  const missing = result.files.filter((x) => !fs.existsSync(path.join(root, ...x.path.split('/'))));
+  const { isFrameworkFile } = require('./generator/standardFramework');
+  const fw = missing.filter((x) => isFrameworkFile(x.path));
+  if (!fw.length) return [];
+  if (ask) {
+    const ok = await vscode.window.showWarningMessage(`${c.name}'s project is missing ${fw.length} of the framework files the agent created (${fw.slice(0, 4).map((x) => x.path.split('/').pop()).join(', ')}${fw.length > 4 ? ' …' : ''}). Put them back?`,
+      { modal: true, detail: 'Only missing files are written; every file that is still there (your settings, test data, scripts) stays as it is.' }, 'Put them back');
+    if (ok !== 'Put them back') return [];
+  }
+  const written = restoreMissingFramework(root, result);
+  try { this.scanAndSave(c.id, c.framework); } catch { /* the next scan picks it up */ }
+  vscode.window.showInformationMessage(`Put back ${written.length} framework file(s) in ${path.basename(root)}.`);
+  return written;
+};
+
 Panel.prototype.mavenFor = async function mavenFor(root, { clientId = null } = {}) {
+  if (!fs.existsSync(path.join(root, 'pom.xml'))) await this.restoreFramework(root, clientId);
   if (!this.javaList || Date.now() - this.javaList.at > 5 * 60000) this.javaList = { at: Date.now(), list: await doctor.findJavas() };
   const regeneratePom = (marker) => {
     const c = this.store.get(clientId || this.activeId()) || {};
@@ -1284,11 +1311,18 @@ Object.assign(Panel.prototype.handlers, {
     return { id, model: out.model, ...REVIEW.parseFailure(out.text) };
   },
 
-  genPreview({ keys }) {
+  async genPreview({ keys }) {
     const ctx = this.genCtx(); const fw = ctx.client.framework;
     if (!fw || !fw.path) throw new Error('This client has no automation project yet. Create a standard framework first (Automation framework page).');
     if (!fs.existsSync(fw.path)) throw new Error(`The project folder ${fw.path} is no longer there. Upload it again or choose its new place (Automation framework page).`);   // MAA-021
-    const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
+    let profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
+    // 0.10.18 (D90): a project the agent created whose framework files are gone is NOT a team project: put them back
+    // first - otherwise it would be read as an unknown team layout and scripts written to wrong places
+    if (fw.sourceType === 'generated' && (profile.source !== 'generated' || !profile.generator)) {
+      await this.restoreFramework(fw.path, ctx.id);
+      profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
+      if (profile.source !== 'generated' || !profile.generator) throw new Error(`This project was created by the agent, but its framework files are missing (pom.xml, .mobile-agent/framework.json …). Let the agent put them back, then preview again.`);
+    }
     const db = ctx.repo.load();
     if (profile.source !== 'generated' || !profile.generator) {
       // classes are generated from ALL cases in every project the agent writes into (a subset would drop the other
@@ -1303,6 +1337,8 @@ Object.assign(Panel.prototype.handlers, {
       });
       const style = this.styleFor(ctx.id);
       if (!style) throw new Error('The agent has not learned this framework\'s style yet. Open "Automation framework" and press "Read again".');
+      // 0.10.18: without a learned test package and base class the scripts would land in wrong folders ("package ;", "extends null")
+      if (!style.packages || !String(style.packages.tests || '').trim()) throw new Error('The agent could not learn where this project keeps its test classes (no test package found). Open "Automation framework", check the folder is the project with the tests, and press "Read again".');
       const scan = this.store.readJson(ctx.id, 'framework-scan.json');
       const gen = generateStyled({ style, root: fw.path, scan, analyses, repo: db, links: ctx.links, resolve: (p, sc) => ctx.repo.match(p, { screen: sc, db }), strictScreens: !cloned, ownFiles: CG.agentOwnedFiles(fw.path), otp: ctx.client.otp || null });   // files the agent wrote (unchanged) are its own in any project
       { const sel = new Set(keys); gen.cases = gen.cases.filter((c) => sel.has(c.key)); gen.unresolved = gen.unresolved.filter((u) => sel.has(u.caseKey)); }
@@ -2278,9 +2314,26 @@ Object.assign(Panel.prototype.handlers, {
   },
 
   /** 0.10.17 (D89): start recording the steps of a test case from the Screen analyzer. */
-  recordStart({ caseKey }) {
+  async recordStart({ caseKey, cloud }) {
     const ctx = this.genCtx();
     const tc = ctx.cases.load().cases[caseKey]; if (!tc) throw new Error('Choose the test case to record the steps for.');
+    // 0.10.18: Record gets the device ready by itself - emulator and Appium started when needed, the app opened
+    if (!cloud) {
+      const app = ((ctx.client.projects || [])[0] || {}).apps ? (ctx.client.projects[0].apps[0] || {}) : {};
+      const device = await this.prepareLocalDevice(null, { appPackage: app.androidPackage });
+      const d = this.lastDoctor;
+      if (device && d && d.paths.adb && app.androidPackage && /^[\w.]+$/.test(app.androidPackage)) {
+        const top = await doctor.run(d.paths.adb, ['-s', device, 'shell', 'dumpsys', 'window'], { timeout: 20000 });
+        const focus = (/mCurrentFocus=[^\r\n]*/.exec(top.out) || [''])[0];
+        if (!focus.includes(`${app.androidPackage}/`)) {
+          const o = await doctor.run(d.paths.adb, ['-s', device, 'shell', 'monkey', '-p', app.androidPackage, '-c', 'android.intent.category.LAUNCHER', '1'], { timeout: 60000 });
+          if (!o.ok || /No activities found|monkey aborted/i.test(o.out)) throw new Error(`The app ${app.androidPackage} is not on the device. Install it first (Screen analyzer → "Install an app build").`);
+          await new Promise((ok) => setTimeout(ok, 4000));   // the splash screen
+        }
+      } else if (device && !app.androidPackage) {
+        vscode.window.showInformationMessage('The app to test is not set for this client: open it on the device yourself (Clients & apps → Android app package makes Record open it).');
+      }
+    }
     this.recording = { caseKey, caseId: tc.id, title: tc.fields.title || tc.fields.description || '', steps: [], startedAt: new Date().toISOString(), lastField: null };
     return this.recordingView();
   },

@@ -1087,7 +1087,7 @@
       const pre = cs.find((x) => x.status === 'draft') || cs[0];
       const done = cs.filter((x) => x.recorded);
       return `<div class="card"><h3>Record the steps of a test case</h3>
-        <p class="small">Choose the test case, open the app at the screen where the test starts, press <b>Record</b>, then do the test here: tap elements (in the list or on the screenshot), type, Back, Enter, Scroll. Each action becomes a step and its element is saved and linked. <b>Stop and use</b> makes them the test case's steps and generates its script. A typed value is kept for the test; for a PIN, password or OTP type <code>env:NAME</code> (the value itself is never kept).</p>
+        <p class="small">Choose the test case and press <b>Record</b>: the agent starts the emulator, Appium and the app when needed and shows the app's screen here. Then do the test here: tap elements (in the list or on the screenshot), type, Back, Enter, Scroll. Each action becomes a step and its element is saved and linked. <b>Stop and use</b> makes them the test case's steps and generates its script. A typed value is kept for the test; for a PIN, password or OTP type <code>env:NAME</code> (the value itself is never kept).</p>
         <div class="row"><select id="recCase" aria-label="Test case to record" data-css="max-width:420px">${cs.map((x) => `<option value="${esc(x.key)}" ${pre && x.key === pre.key ? 'selected' : ''}>${esc(x.id)} — ${esc(x.title.slice(0, 70))}${x.recorded ? ' (recorded)' : ''}</option>`).join('')}</select>
         <button class="btn" data-act="recStart" ${S.busy || !cs.length ? 'disabled' : ''}>● Record</button></div>
         ${done.length ? `<details><summary class="small">${done.length} test case(s) use recorded steps</summary><ul class="clean small">${done.map((x) => `<li>${esc(x.id)}: ${x.recorded} step(s) <button class="btn link" data-act="recClear" data-key="${esc(x.key)}">use the sheet's steps again</button></li>`).join('')}</ul></details>` : ''}</div>`;
@@ -1827,7 +1827,14 @@
       }
       case 'capNeedCancel': S.capNeed = null; render(); break;
       case 'recStart': { const k = $('#recCase') && $('#recCase').value; if (!k) { toast('Choose the test case to record first.', true); return; }
-        await act(async () => { S.rec = await call('recordStart', { caseKey: k }); }, 'Recording. Each tap (in the element list or on the screenshot), typed text, Back, Enter and scroll is a step now.'); break; }
+        // 0.10.18: Record starts the emulator, Appium and the app by itself, then shows the screen to start from
+        toast('Getting the device ready: the emulator, Appium and the app are started when needed (the first time takes 1–3 minutes)…');
+        await act(async () => {
+          const cloud = S.scrSrc === 'cloud';
+          S.rec = await call('recordStart', { caseKey: k, cloud });
+          S.cap = await call('screenCapture', { cloud }); S.capAi = null; S.capSel = new Set(S.cap.elements.filter((e) => e.label && e.locators.some((l) => l.unique)).map((e) => e.index));
+          if (!S.capScreenFixed) S.capScreen = (S.cap.device.currentActivity || '').replace(/^.*\./, '').replace(/Activity$/, '') || '';
+        }, 'Recording. The app is on the screen below: tap elements (in the list or on the screenshot), type, Back, Enter, Scroll — each action is a step.'); break; }
       case 'recDrop': await act(async () => { S.rec = await call('recordDrop', { i: +b.dataset.i }); }); break;
       case 'recDiscard': await act(async () => { S.rec = await call('recordDiscard'); }, 'Recording discarded.'); break;
       case 'recClear': await act(async () => { await call('recordClear', { caseKey: b.dataset.key }); S.recCases = null; }, 'The test case uses its own steps again.'); break;

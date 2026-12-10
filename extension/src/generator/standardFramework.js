@@ -1427,4 +1427,25 @@ function isFrameworkFile(rel) {
   return /^src\/test\/java\/.+\.java$/.test(r) && FRAMEWORK_SUFFIXES.has(r.split('/').slice(-2).join('/'));
 }
 
-module.exports = { isFrameworkFile, classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };
+/**
+ * 0.10.18 (D90): put back the framework files of an agent-made project that are missing (deleted by the 0.10.15
+ * "Start over" bug, by another tool, or by hand). Files that exist are never touched. Returns the paths written.
+ */
+function restoreMissingFramework(root, result) {
+  const mpath = path.join(root, '.mobile-agent', 'generated.json');
+  let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(mpath, 'utf8')); } catch { /* none */ }
+  const written = [];
+  for (const f of result.files) {
+    if (!isFrameworkFile(f.path)) continue;
+    const p = path.join(root, ...f.path.split('/'));
+    if (fs.existsSync(p)) continue;
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, f.content, { flag: 'wx' });
+    manifest[f.path] = require('crypto').createHash('sha1').update(f.content).digest('hex');
+    written.push(f.path);
+  }
+  if (written.length) { fs.mkdirSync(path.dirname(mpath), { recursive: true }); fs.writeFileSync(mpath, JSON.stringify(manifest, null, 1)); }
+  return written;
+}
+
+module.exports = { isFrameworkFile, restoreMissingFramework, classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };

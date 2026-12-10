@@ -51,7 +51,7 @@ test('0.10.17: recording through the panel saves locators, links them and genera
     lastCapture: { elements: [field, pin, login] } };
   const run = H.screenActionRun; H.screenActionRun = async () => ({ done: true });
   try {
-    H.recordStart.call(panel, { caseKey: 'k1' });
+    await H.recordStart.call(panel, { caseKey: 'k1', cloud: true });
     await H.screenAction.call(panel, { kind: 'tap', index: 3, screen: 'Login', name: 'Mobile number' });
     await H.screenAction.call(panel, { kind: 'type', text: '9876543210', screen: 'Login' });
     await H.screenAction.call(panel, { kind: 'tap', index: 4, screen: 'Login', name: 'Enter PIN' });
