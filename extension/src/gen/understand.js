@@ -267,6 +267,12 @@ function analyzeCase(tc, answers = {}, opts = {}) {
       let item = { n, sub: parts.length > 1 ? i + 1 : 0, id, text: p, original: raw, ...parseAction(p, data) };
       if (item.action === 'unknown') {
         const ans = A.case[`step:${id}`];
+        // 0.10.24: an answer can be several actions ("Tap Language, then tap English"): one step each
+        const many = ans ? splitCompound(ans).map((a) => ({ a, p: parseAction(a, data) })) : [];
+        if (many.length > 1 && many.every((x) => x.p.action !== 'unknown')) {
+          many.forEach((x, k) => steps.push({ ...item, ...x.p, id: `${id}-${k + 1}`, text: x.a, answered: ans, category: CATEGORY.EXPLICIT }));
+          return;
+        }
         if (ans) item = { ...item, ...parseAction(ans, data), answered: ans };
         if (item.action === 'unknown') { ask(`step:${id}`, 'step', item.question); item.category = CATEGORY.CONFIRM; }
         else item.category = CATEGORY.EXPLICIT;

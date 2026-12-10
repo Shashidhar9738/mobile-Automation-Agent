@@ -38,3 +38,15 @@ test('0.10.22: "Press Enter" is the keyboard key, not an element called "Enter"'
   assert.strictEqual(U.parseAction('Tap Done', {}).action, 'tap');
   assert.strictEqual(U.parseAction('Tap "Enter"', {}).action, 'tap');
 });
+
+test('0.10.24: an answer can hold several actions ("Tap Language, then tap English")', () => {
+  const U = require('../src/gen/understand');
+  const tc = { key: 'k', id: 'k', fields: { title: 't', steps: 'change via dropdown' } };
+  const q = U.analyzeCase(tc, {}, {}).steps[0];
+  assert.strictEqual(q.action, 'unknown');
+  const a = U.analyzeCase(tc, { case: { [`step:${q.id}`]: 'Tap "Language", then tap "English"' } }, {});
+  assert.deepStrictEqual(a.steps.map((s) => [s.action, s.target]), [['tap', 'Language'], ['tap', 'English']]);
+  assert.strictEqual(new Set(a.steps.map((s) => s.id)).size, 2);
+  const one = U.analyzeCase(tc, { case: { [`step:${q.id}`]: 'Select English' } }, {});
+  assert.deepStrictEqual(one.steps.map((s) => s.target), ['English']);
+});

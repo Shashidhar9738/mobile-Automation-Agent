@@ -7,7 +7,7 @@
     "theme": "dark"
   },
   "description": "Turns your existing test cases into Java + Appium mobile automation: understands your current framework, finds screen elements, generates scripts, runs them. Uses your existing GitHub Copilot.",
-  "version": "0.10.23",
+  "version": "0.10.24",
   "publisher": "ShashidharYadala",
   "license": "MIT",
   "repository": {
