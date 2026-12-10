@@ -36,11 +36,11 @@ test('upload returns the provider app id', async () => {
   await assert.rejects(CLOUD.uploadApp({ provider: 'browserstack', username: 'qa' }, KEY, f, { fetchImpl: async () => res(422, { error: 'Invalid file' }) }), /Invalid file/);
 });
 
-test('device lists: live (BrowserStack) and suggestions (LambdaTest)', async () => {
+test('device lists: live (BrowserStack and LambdaTest)', async () => {
   const bs = await CLOUD.listDevices({ provider: 'browserstack', username: 'qa' }, KEY, { fetchImpl: async () => res(200, [{ os: 'android', os_version: '13.0', device: 'Samsung Galaxy S23', realMobile: true }, { os: 'ios', os_version: '17', device: 'iPhone 15', realMobile: true }, { os: 'android', os_version: '13.0', device: 'Samsung Galaxy S23', realMobile: true }]) });
   assert.equal(bs.live, true); assert.equal(bs.devices.length, 2, 'duplicates removed');
-  const lt = await CLOUD.listDevices({ provider: 'lambdatest', username: 'qa' }, KEY);
-  assert.equal(lt.live, false); assert.ok(lt.devices.some((d) => d.platform === 'ios'));
+  const lt = await CLOUD.listDevices({ provider: 'lambdatest', username: 'qa' }, KEY, { fetchImpl: async () => res(200, [{ deviceName: 'Galaxy S23', platformVersion: '13', platformName: 'android' }, { deviceName: 'iPhone 15', platformVersion: '17', platformName: 'ios' }]) });
+  assert.equal(lt.live, true); assert.ok(lt.devices.some((d) => d.platform === 'ios' && d.name === 'iPhone 15'));
 });
 
 test('run setup: secrets only as env vars / env: references; args are valid', () => {

@@ -859,11 +859,40 @@ function bringEmulatorToFront() {
   try { require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000 }, () => {}); } catch { /* only a convenience */ }
 }
 
+/**
+ * The saved cloud phone against the provider's own device list (kept for an hour). A name that differs only in
+ * spelling is corrected; a phone or OS version the service does not have stops before Maven or a session starts,
+ * with the closest choices. When the list cannot be loaded nothing is blocked.
+ */
+Panel.prototype.cloudDeviceCheck = async function cloudDeviceCheck(clientId, cfg, key, dev) {
+  if (!cfg || !cfg.provider || !key || !CLOUD.provider(cfg.provider).devices) return null;
+  this.cloudDevCache = this.cloudDevCache || {};
+  const ck = `${clientId}|${cfg.provider}|${cfg.username}`; const hit = this.cloudDevCache[ck];
+  let devices = hit && Date.now() - hit.at < 3600000 ? hit.devices : null;
+  if (!devices) {
+    try { devices = (await CLOUD.listDevices(cfg, key, { timeoutMs: 10000 })).devices; this.cloudDevCache[ck] = { at: Date.now(), devices }; } catch { return null; }
+  }
+  return CLOUD.matchDevice(devices, dev || cfg.device, CLOUD.provider(cfg.provider).name);
+};
+Panel.prototype.checkCloudDevice = async function checkCloudDevice(clientId, cfg, key) {
+  const r = await this.cloudDeviceCheck(clientId, cfg, key);
+  if (!r || r.ok) return;
+  if (r.fix) {
+    const cl = this.store.get(clientId);
+    if (cl && cl.cloud && cl.cloud.device) { cl.cloud.device.name = r.fix.name; this.store.save(cl); }
+    cfg.device = { ...cfg.device, name: r.fix.name };
+    this.post({ type: 'notice', text: `${r.message} The saved phone name was corrected.` });
+    return;
+  }
+  throw new Error(`${r.message} Change it on the Cloud devices page, then run again.`);
+};
+
 Panel.prototype.cloudSession = async function cloudSession(title, work, { preLogin = false } = {}) {
   const ctx = this.genCtx(); const cfg = ctx.client.cloud;
   if (!cfg || !cfg.provider) throw new Error('Set up a cloud device service first (Cloud devices page).');
   const key = await this.cloudKey(ctx.id, cfg.provider);
   if (!key) throw new Error('Enter your access key first (Cloud devices page).');
+  await this.checkCloudDevice(ctx.id, cfg, key);
   const { hub, capabilities } = CLOUD.sessionCapabilities(cfg, { name: `${title} - ${ctx.client.name || ctx.id}` });
   const login = ctx.answers.client.login;
   if (!login || !login.user || !SECRET_REF.test(login.secret || '')) throw new Error('Save the client\'s login first (mobile number and the PIN as env:NAME): open a test case that logs in and answer the login question.');
@@ -1595,6 +1624,7 @@ Object.assign(Panel.prototype.handlers, {
       const cfg = ctx.client.cloud;
       if (!cfg || !cfg.provider) throw new Error('No cloud device service is set up for this client. Open "Cloud devices" first.');
       const key = await this.cloudKey(ctx.id, cfg.provider);
+      await this.checkCloudDevice(ctx.id, cfg, key);
       cloud = CLOUD.runSetup(cfg, key, { generated: profile.source === 'generated', teamMobile: teamReadsRunOverrides(fw.path), runName: `${ctx.client.name} - ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, platform: (props || {}).platform });
     }
     const allProps = { ...(props || {}), ...(cloud ? cloud.props : {}) };
@@ -1755,7 +1785,11 @@ Object.assign(Panel.prototype.handlers, {
     if (!cl.cloud) throw new Error('Choose a cloud service first.');
     const d = device || {}; const name = String(d.name || '').trim().slice(0, 80);
     if (!name) throw new Error('Enter or choose a device name.');
-    cl.cloud.device = { name, platform: d.platform === 'ios' ? 'ios' : 'android', version: String(d.version || '').trim().slice(0, 20), real: d.real !== false };
+    const next = { name, platform: d.platform === 'ios' ? 'ios' : 'android', version: String(d.version || '').trim().slice(0, 20), real: d.real !== false };
+    const chk = await this.cloudDeviceCheck(ctx.id, cl.cloud, await this.cloudKey(ctx.id, cl.cloud.provider), next);
+    if (chk && !chk.ok && !chk.fix) throw new Error(chk.message);
+    if (chk && chk.fix) next.name = chk.fix.name;
+    cl.cloud.device = next;
     this.store.save(cl);
     return this.cloudSummary(ctx.id);
   },
@@ -2220,6 +2254,7 @@ Object.assign(Panel.prototype.handlers, {
     const p = CLOUD.provider(cfg.provider);
     const key = await this.cloudKey(ctx.id, cfg.provider);
     if (!key) throw new Error(`Enter your ${p.name} access key first (Cloud devices page).`);
+    await this.checkCloudDevice(ctx.id, cfg, key);
     const { hub, capabilities } = CLOUD.sessionCapabilities(cfg, { name: `Screen analyzer - ${ctx.client.name || ctx.id}` });
     const ok = await vscode.window.showInformationMessage(`Open ${ctx.client.name}'s app on a ${p.name} phone (${cfg.device.name})?`, { modal: true,
       detail: `It uses your ${p.name} minutes and one of your parallel sessions until you press "Stop the cloud phone". It is closed by itself after 5 minutes without an action. Starting takes 1–3 minutes.` }, 'Start the phone');

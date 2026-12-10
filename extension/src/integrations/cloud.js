@@ -22,10 +22,12 @@ const PROVIDERS = {
     check: () => 'https://api.lambdatest.com/automation/api/v1/builds?limit=1',
     upload: () => ({ url: 'https://manual-api.lambdatest.com/app/upload/realDevice', field: 'appFile' }),
     appIdFrom: (j) => j.app_url || (j.app_id ? (String(j.app_id).startsWith('lt://') ? j.app_id : `lt://${j.app_id}`) : null),
-    devices: null,   // LambdaTest has no public device-list API: names are typed (with suggestions)
+    // Real-device list for the account (needs the login). Region 'us' lists the same models as the others.
+    devices: () => 'https://mobile-api.lambdatest.com/mobile-automation/api/v1/list?region=us',
+    parseDevices: (j) => (Array.isArray(j) ? j : []).map((d) => ({ name: d.deviceName, platform: /ios/i.test(d.platformName) ? 'ios' : 'android', version: String(d.platformVersion || ''), real: true })),
     dashboard: 'https://appautomation.lambdatest.com/build',
     keyHelp: 'LambdaTest → your profile picture (top right) → Account Settings → Password & Security → Access Key.',
-    deviceHelp: 'Use the exact name LambdaTest shows in its device list or capability generator (https://www.lambdatest.com/capabilities-generator/).',
+    deviceHelp: 'Press "Load the device list" to pick one, or type the exact name LambdaTest shows (e.g. Galaxy S23).',
     vendorKey: 'lt:options',
   },
   browserstack: {
@@ -123,6 +125,29 @@ async function uploadApp(cfg, key, filePath, opts = {}) {
 }
 
 /** Device list where the provider offers one; otherwise common names to choose from. */
+/**
+ * Whether the saved phone exists in the provider's list: { ok } or { ok:false, message, near } in plain words.
+ * Emulators (real:false) and an empty list are not checked. Names compare without case; a version must match
+ * when one is set.
+ */
+function matchDevice(devices, dev, providerName = 'The cloud service') {
+  if (!dev || !dev.name || dev.real === false) return { ok: true };
+  const plat = dev.platform === 'ios' ? 'ios' : 'android';
+  const mine = (devices || []).filter((d) => d.platform === plat);
+  if (!mine.length) return { ok: true };
+  const norm = (x) => String(x || '').toLowerCase().replace(/(samsung|google|apple)/g, '').replace(/[^a-z0-9+]/g, '');
+  const want = norm(dev.name); const ver = String(dev.version || '').trim();
+  const same = mine.filter((d) => norm(d.name) === want);
+  if (same.length && (!ver || same.some((d) => d.version === ver || d.version.split('.')[0] === ver.split('.')[0]))) {
+    const exact = same.find((d) => d.name === dev.name);
+    return exact ? { ok: true } : { ok: false, fix: { name: same[0].name }, message: `${providerName} calls this phone "${same[0].name}", not "${dev.name}".`, near: same };
+  }
+  const near = same.length ? same : mine.filter((d) => want && (norm(d.name).includes(want) || want.includes(norm(d.name).replace(/^galaxy/, ''))));
+  const list = (near.length ? near : []).slice(0, 6).map((d) => `${d.name} (${plat === 'ios' ? 'iOS' : 'Android'} ${d.version})`).join(', ');
+  const what = same.length ? `${same[0].name} is not offered with ${plat === 'ios' ? 'iOS' : 'Android'} ${ver}` : `${providerName} has no phone called "${dev.name}"${ver ? ` with ${plat === 'ios' ? 'iOS' : 'Android'} ${ver}` : ''}`;
+  return { ok: false, near, message: `${what}.${list ? ` Choose one of: ${list}.` : ' Press "Load the device list" on the Cloud devices page and pick one.'}` };
+}
+
 async function listDevices(cfg, key, opts = {}) {
   const p = provider(cfg.provider);
   if (!p.devices) {
@@ -229,4 +254,4 @@ function redact(line, secrets) {
   return s;
 }
 
-module.exports = { PROVIDERS, SAUCE_REGIONS, provider, secretKey, checkLogin, uploadApp, listDevices, runSetup, sessionCapabilities, keyFromFile, KEY_FILE, redact, friendlyError };
+module.exports = { PROVIDERS, SAUCE_REGIONS, provider, secretKey, checkLogin, uploadApp, listDevices, matchDevice, runSetup, sessionCapabilities, keyFromFile, KEY_FILE, redact, friendlyError };
