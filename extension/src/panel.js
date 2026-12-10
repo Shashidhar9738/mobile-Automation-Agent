@@ -27,6 +27,7 @@ const MAVENPREP = require('./env/mavenPrep');
 const APPINSTALL = require('./env/appInstall');
 const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
+const SPEED = require('./env/deviceSpeed');
 const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE } = require('./generator/standardFramework');
 const { cloneFramework, copyFrameworkAsIs, writeClone, inheritStyle, addHealing } = require('./generator/frameworkClone');
 const U = require('./gen/understand');
@@ -472,7 +473,7 @@ Panel.prototype.handlers = {
       const d = this.lastDoctor || await doctor.diagnose({ toolsDir });
       const dev = d.checks.find((c) => c.key === 'device');
       const avd = (dev.avdInfo || [])[0]; if (!avd) throw new Error('No emulator is set up on this computer. Create one in Android Studio (Device Manager).');
-      const base = avd.launch ? avd.launch.args.filter((a) => a !== '-no-window') : ['-avd', avd.name, '-no-boot-anim'];
+      const base = SPEED.fastEmulatorArgs(avd.launch ? avd.launch.args.filter((a) => a !== '-no-window') : ['-avd', avd.name, '-no-boot-anim']);   // 0.10.16: quick boot
       const args = doctor.withDnsServer(base, await doctor.hostDnsServer());   // company VPN/DNS: give the emulator the working DNS server
       const term = vscode.window.createTerminal({ name: `Emulator ${avd.name}` });
       term.show();
@@ -784,8 +785,9 @@ Panel.prototype.toolsDir = function toolsDir() { return path.join(this.store.hom
  * 0.10.5: before a run on this computer, make sure there is something to watch: Appium running, an emulator or phone
  * connected (the emulator is started in its own window when none is), and the emulator window in front.
  */
-Panel.prototype.prepareLocalDevice = async function prepareLocalDevice(udid) {
+Panel.prototype.prepareLocalDevice = async function prepareLocalDevice(udid, { appPackage } = {}) {
   const toolsDir = this.toolsDir();
+  this.lastTune = null;
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Getting the device ready for the run' }, async (progress) => {
     let d = this.lastDoctor = await doctor.diagnose({ toolsDir });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -795,7 +797,7 @@ Panel.prototype.prepareLocalDevice = async function prepareLocalDevice(udid) {
       const avd = (dev.avdInfo || [])[0];
       if (!avd || !dev.emulator) throw new Error('No phone or emulator is connected, and no emulator is set up on this computer. Connect a phone with USB debugging, or create an emulator (Computer setup), then run again.');
       progress.report({ message: `starting the emulator ${avd.name} (1–3 minutes)…` });
-      const base = avd.launch ? avd.launch.args.filter((a) => a !== '-no-window') : ['-avd', avd.name, '-no-boot-anim'];
+      const base = SPEED.fastEmulatorArgs(avd.launch ? avd.launch.args.filter((a) => a !== '-no-window') : ['-avd', avd.name, '-no-boot-anim']);   // 0.10.16: quick boot
       const args = doctor.withDnsServer(base, await doctor.hostDnsServer());
       const term = vscode.window.createTerminal({ name: `Emulator ${avd.name}` });
       term.sendText(`${process.platform === 'win32' ? '& ' : ''}"${dev.emulator}" ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
@@ -829,6 +831,14 @@ Panel.prototype.prepareLocalDevice = async function prepareLocalDevice(udid) {
       }
     }
     const target = (udid && online(d).find((v) => v.id === udid)) || online(d)[0];
+    // 0.10.16 (D87): a faster app start - animations off, app compiled once per version; too little free memory is said plainly
+    if (target && d.paths.adb && !/^ios/i.test(target.platform || '')) {
+      progress.report({ message: 'making the app start faster…' });
+      this.speedMemo = this.speedMemo || {};
+      try { this.lastTune = await SPEED.tuneDevice(doctor.run, d.paths.adb, target.id, { appPackage, memo: this.speedMemo }); } catch { /* best effort */ }
+    }
+    const mem = SPEED.hostMemory();
+    if (mem.low) vscode.window.showWarningMessage(SPEED.lowMemoryText(mem));
     if (target && /^emulator-/.test(target.id)) bringEmulatorToFront();
     return target ? target.id : null;
   });
@@ -1535,6 +1545,13 @@ Object.assign(Panel.prototype.handlers, {
     const tOn = LTTUNNEL.wanted(tInfo, (props || {})['mobile.lambdaTest.tunnel']);
     if (tOn && tInfo.kind === 'agent') Object.assign(allProps, { 'capability.lt:options.tunnel': 'true', 'capability.lt:options.tunnelName': tInfo.name });
     if (!tInfo || tInfo.kind !== 'team') delete allProps['mobile.lambdaTest.tunnel'];   // a team framework reads it (-Dmobile.lambdaTest.tunnel=false); others don't know it
+    // 0.10.5: a run on this computer gets a device to watch (Appium + emulator started when needed, emulator window in front)
+    if (!cloud && String(allProps['mobile.lambdaTest'] || '') !== 'true') {
+      const app = ((ctx.client.projects || [])[0] || {}).apps ? (ctx.client.projects[0].apps[0] || {}) : {};
+      await this.prepareLocalDevice(allProps['android.udid'], { appPackage: allProps['android.appPackage'] || app.androidPackage });
+      // agent-made project: Appium's helper is already on the device, so each test session skips setting the device up again
+      if (this.lastTune && this.lastTune.skipDeviceInit && profile.source === 'generated' && !('appium.skipDeviceInit' in allProps)) allProps['appium.skipDeviceInit'] = 'true';
+    }
     const args = RUN.buildArgs({ suiteFile: mode === 'cases' || mode === 'tests' ? null : runSuiteFile, suiteProp: opts.suiteProp, tests, props: allProps });
     if (!retryOf) this.store.writeJson(ctx.id, 'run-settings.json', { mode, suiteFile, modules: chosenModules, caseKeys, tests: mode === 'tests' ? tests : undefined, props, target: target === 'cloud' ? 'cloud' : 'local' });
     const d = this.lastDoctor || (this.lastDoctor = await doctor.diagnose({ toolsDir: this.toolsDir() }));
@@ -1543,8 +1560,6 @@ Object.assign(Panel.prototype.handlers, {
     const env = prep.env;
     if (d.paths.sdk) { env.ANDROID_HOME = env.ANDROID_HOME || d.paths.sdk; env.ANDROID_SDK_ROOT = env.ANDROID_SDK_ROOT || d.paths.sdk; }
     if (cloud) Object.assign(env, cloud.env);
-    // 0.10.5: a run on this computer gets a device to watch (Appium + emulator started when needed, emulator window in front)
-    if (!cloud && String(allProps['mobile.lambdaTest'] || '') !== 'true') await this.prepareLocalDevice(allProps['android.udid']);
     const id = rs.newId(); const dir = rs.runDir(id);
     const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null,
       props: props || {}, command: `mvn ${args.join(' ')}`, framework: fw.path, sensitiveConfirmed: sensitive.length ? sensitive : null,
@@ -2223,6 +2238,9 @@ Object.assign(Panel.prototype.handlers, {
     const app = c.projects && c.projects[0] && c.projects[0].apps && c.projects[0].apps[0];
     if (app && !app.androidPackage) { app.androidPackage = r.package; this.store.save(c); }
     this.fillAppIdInProject(ctx.id);
+    // 0.10.16 (D87): the new build opens faster from now on (animations off, compiled ahead of time when Android allows it)
+    this.speedMemo = this.speedMemo || {};
+    SPEED.tuneDevice(doctor.run, d.paths.adb, device, { appPackage: r.package, memo: this.speedMemo }).catch(() => {});
     return { ...r, device, file: f, apps: APPINSTALL.listApps(appsDir) };
   },
 

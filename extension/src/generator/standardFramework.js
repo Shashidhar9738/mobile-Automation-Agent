@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const GENERATOR_VERSION = 5;
+const GENERATOR_VERSION = 6;
 /** The agent's runtime (self-healing) is shipped inside each project under lib-repo/, so no internet or setup is needed. */
 const { teamPom, TEAM } = require('./teamPom');
 const RUNTIME = { groupId: 'com.mobileagent', artifactId: 'mobile-agent-runtime', version: '0.1.0' };
@@ -101,6 +101,8 @@ function generateStandardFramework(o) {
       'app.noReset=false',
       '# method = a fresh app session for every test (default) · class = one session for all tests of a test class (faster; see BaseTest)',
       'app.session=method',
+      '# faster test start (Android): window animations off; appium.skipDeviceInit=true skips setting the device up for every test (the agent sets it per run when it is safe)',
+      'appium.disableAnimations=true',
       '',
       '# Android',
       `android.appPackage=${propEsc(app.androidPackage || '')}`,
@@ -385,6 +387,13 @@ public final class DriverManager {
         // app's screens, up to android.appWaitSeconds (Appium's own default of 20 s is too short on a busy emulator)
         options.setAppWaitActivity(Config.get("android.appWaitActivity", "*"));
         options.setAppWaitDuration(Duration.ofSeconds(Config.getInt("android.appWaitSeconds", 60)));
+        // a faster start: no window animations, no hidden-API settings changes; appium.skipDeviceInit=true (the agent sets
+        // it when Appium's helper app is already on the device) skips setting the device up again for every test
+        options.setDisableWindowAnimation(Config.getBoolean("appium.disableAnimations", true));
+        options.setIgnoreHiddenApiPolicyError(true);
+        if (Config.getBoolean("appium.skipDeviceInit", false)) {
+            options.setSkipDeviceInitialization(true);
+        }
         String udid = Config.get("android.udid", "");
         if (!udid.isEmpty()) {
             options.setUdid(udid);
@@ -1402,4 +1411,20 @@ public class RunDrafts implements IAnnotationTransformer {
 }
 const RUN_DRAFTS_SERVICE = 'src/test/resources/META-INF/services/org.testng.ITestNGListener';
 
-module.exports = { classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };
+/**
+ * 0.10.16 (D88): is this project path part of the framework the agent created (pom.xml, config, core, utilities, the
+ * settings files...) rather than a generated test script? "Start over" and stale-file clean-up never delete these.
+ */
+let FRAMEWORK_SUFFIXES = null;
+function isFrameworkFile(rel) {
+  const r = String(rel || '').replace(/\\/g, '/');
+  if (/^(pom\.xml|README\.md|\.gitignore|apps\/\.gitkeep|\.mobile-agent\/framework\.json)$/.test(r) || r.startsWith('.github/')) return true;
+  if (/^src\/test\/resources\/(config\/[^/]+\.properties|simplelogger\.properties|testdata\/testdata\.properties|META-INF\/services\/[^/]+|testngXml\/ALL\.[^/]+\.xml)$/.test(r)) return true;
+  if (!FRAMEWORK_SUFFIXES) {
+    FRAMEWORK_SUFFIXES = new Set(generateStandardFramework({ clientName: 'X', basePackage: 'com.x.y', app: { androidPackage: 'com.x' }, envs: [{ name: 'qa' }] })
+      .files.map((x) => x.path).filter((p) => /^src\/test\/java\/.*\.java$/.test(p)).map((p) => p.split('/').slice(-2).join('/')));
+  }
+  return /^src\/test\/java\/.+\.java$/.test(r) && FRAMEWORK_SUFFIXES.has(r.split('/').slice(-2).join('/'));
+}
+
+module.exports = { isFrameworkFile, classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };

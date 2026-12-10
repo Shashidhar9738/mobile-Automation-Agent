@@ -569,7 +569,7 @@ function generatedFiles(root) {
  * Files the "add self-healing" option changed (Java/pom) are left as they are.
  */
 function resetGenerated(root) {
-  const out = { deleted: [], keptEdited: [], restored: [], keptChanged: [], removedNew: [], unmerged: [] };
+  const out = { deleted: [], keptEdited: [], keptFramework: [], restored: [], keptChanged: [], removedNew: [], unmerged: [] };
   // tests merged into team classes and suite lines (D40): remove the marked blocks/lines and the imports added
   const MT = require('./mergeTeam');
   const statePath = path.join(root, '.mobile-agent', 'merged.json');
@@ -592,9 +592,11 @@ function resetGenerated(root) {
   const manifestPath = path.join(root, '.mobile-agent', 'generated.json');
   let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { /* nothing generated */ }
   const own = agentOwnedFiles(root);
+  const keepFw = frameworkGuard(root, manifest);
   for (const rel of Object.keys(manifest)) {
     const p = path.join(root, ...rel.split('/'));
     if (!fs.existsSync(p)) { delete manifest[rel]; continue; }
+    if (keepFw(rel)) { out.keptFramework.push(rel); continue; }   // 0.10.16 (D88): the framework itself stays
     if (own.has(rel)) { fs.rmSync(p, { force: true }); out.deleted.push(rel); delete manifest[rel]; } else out.keptEdited.push(rel);
   }
   const walk = (d, rel = '') => {
@@ -616,6 +618,17 @@ function resetGenerated(root) {
   return out;
 }
 
+/**
+ * 0.10.16 (D88): in a project the agent created, the framework files (pom.xml, config, core, utilities...) are in the
+ * same list as the generated scripts - they are never removed by "Start over" or stale-file clean-up.
+ */
+function frameworkGuard(root, manifest) {
+  const agentMade = !!(manifest['.mobile-agent/framework.json'] || manifest['pom.xml'] || fs.existsSync(path.join(root, '.mobile-agent', 'framework.json')));
+  if (!agentMade) return () => false;
+  const { isFrameworkFile } = require('../generator/standardFramework');
+  return (rel) => isFrameworkFile(rel);
+}
+
 /** Files the agent wrote earlier that nobody has changed since (from .mobile-agent/generated.json). */
 function agentOwnedFiles(root) {
   let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(path.join(root, '.mobile-agent', 'generated.json'), 'utf8')); } catch { return new Set(); }
@@ -634,8 +647,9 @@ function removeStaleGenerated(root, keep, isGeneratedCode) {
   const manifestPath = path.join(root, '.mobile-agent', 'generated.json');
   let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { return []; }
   const own = agentOwnedFiles(root); const removed = [];
+  const keepFw = frameworkGuard(root, manifest);
   for (const rel of Object.keys(manifest)) {
-    if (keep.has(rel) || !isGeneratedCode(rel)) continue;
+    if (keep.has(rel) || !isGeneratedCode(rel) || keepFw(rel)) continue;
     if (own.has(rel)) { fs.rmSync(path.join(root, ...rel.split('/')), { force: true }); removed.push(rel); }
     if (own.has(rel) || !fs.existsSync(path.join(root, ...rel.split('/')))) delete manifest[rel];
   }
