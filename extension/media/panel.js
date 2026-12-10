@@ -1094,7 +1094,7 @@
     }
     return `<div class="card" data-css="border-color:var(--bad, #c33)"><h3><span class="badge bad">● Recording</span> ${esc(R.caseId)} — ${esc(R.title.slice(0, 80))}</h3>
       ${R.steps.length ? `<ol class="small">${R.steps.map((s, i) => `<li>${s.skipped ? `<span class="muted">${esc(s.note)}</span>` : `${esc(s.text)} <span class="muted">on ${esc(s.screen)}</span>${s.kind === 'type' ? (s.valueKept ? ' <span class="badge ok">value kept</span>' : ' <span class="badge warn">value asked as env:NAME</span>') : ''}${s.name && !s.hasLocator && s.kind === 'tap' ? ' <span class="badge warn">no unique locator</span>' : ''}`} <button class="btn link" data-act="recDrop" data-i="${i}" aria-label="Remove step ${i + 1}">remove</button></li>`).join('')}</ol>` : '<p class="small muted">No steps yet: use the device from here.</p>'}
-      <div class="row"><button class="btn" data-act="recSave" ${S.busy || !R.steps.length ? 'disabled' : ''}>■ Stop and use these steps</button><button class="btn link" data-act="recDiscard">discard</button></div></div>`;
+      <div class="row"><button class="btn" data-act="recStop" ${S.busy ? 'disabled' : ''}>■ Stop and use these steps</button><button class="btn secondary" data-act="recDiscard" ${S.busy ? 'disabled' : ''}>Discard</button></div></div>`;
   }
   pages.screen = () => {
     const c = S.state.client;
@@ -1565,10 +1565,18 @@
   }
 
   // ---------------------------------------------------------------- render + events
+  /** 0.10.21: while recording, a bar stays at the top of every page with Stop and Discard (Stop always works). */
+  function recBar() {
+    if (S.rec === undefined) { S.rec = null; call('recordState').then((r) => { S.rec = r; if (r) render(); }).catch(() => {}); }
+    const R = S.rec; if (!R) return '';
+    const n = R.steps.filter((x) => !x.skipped).length; const last = [...R.steps].reverse().find((x) => !x.skipped);
+    return `<div class="recbar" role="status"><span class="badge bad">● Recording</span> <b>${esc(R.caseId)}</b> — ${n} step(s)${last ? ` · last: ${esc(last.text)}` : ' · tap, type, Back or Scroll on the device from the Screen analyzer'}
+      <span class="recbar-actions"><button class="btn" data-act="recStop" ${S.busy ? 'disabled' : ''}>■ Stop recording</button><button class="btn secondary" data-act="recDiscard" ${S.busy ? 'disabled' : ''}>Discard</button>${S.section !== 'screen' ? '<button class="btn link" data-go="screen">back to the Screen analyzer</button>' : ''}</span></div>`;
+  }
   function render() {
     renderNav(); renderTop();
     if (!S.state || S.switching) { $('#view').innerHTML = `<div class="empty"><span class="spinner big" aria-hidden="true"></span><p>${S.switching ? `Switching to ${esc(S.switching)}…` : 'Loading…'}</p></div>`; return; }
-    const fn = pages[S.section]; $('#view').innerHTML = fn ? fn() : PLANNED[S.section] ? plannedPage(S.section) : pages.home();
+    const fn = pages[S.section]; $('#view').innerHTML = recBar() + (fn ? fn() : PLANNED[S.section] ? plannedPage(S.section) : pages.home());
     if (S.refocus) { const el = document.getElementById(S.refocus); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } S.refocus = null; }
   }
 
@@ -1838,6 +1846,10 @@
       case 'recDrop': await act(async () => { S.rec = await call('recordDrop', { i: +b.dataset.i }); }); break;
       case 'recDiscard': await act(async () => { S.rec = await call('recordDiscard'); }, 'Recording discarded.'); break;
       case 'recClear': await act(async () => { await call('recordClear', { caseKey: b.dataset.key }); S.recCases = null; }, 'The test case uses its own steps again.'); break;
+      case 'recStop':
+        if (!S.rec || !S.rec.steps.some((x) => !x.skipped)) { await act(async () => { S.rec = await call('recordDiscard'); }, 'Recording stopped. No steps were recorded, so the test case keeps its own steps.'); break; }
+        // steps were recorded: falls through to saving them
+        // eslint-disable-next-line no-fallthrough
       case 'recSave': await act(async () => {
         const r = await call('recordSave'); S.rec = null; S.recCases = null; S.locs = null; S.allEls = undefined;
         // straight to Generate with that test case, analysed and previewed

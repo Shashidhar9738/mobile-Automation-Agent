@@ -178,3 +178,8 @@ textarea.prompt { width: 100%; font-family: var(--vscode-editor-font-family); fo
 .finding.block { border-color: var(--bad); }
 .finding.warn { border-color: var(--warn); }
 .finding.info { border-color: var(--line); }
+
+/* 0.10.21: recording bar - stays at the top of every page while steps are recorded */
+.recbar { position: sticky; top: 0; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; margin: 0 0 10px;
+  border: 2px solid var(--bad, #c33); border-radius: var(--radius); background: var(--bg, var(--vscode-editor-background, #fff)); box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+.recbar .recbar-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
