@@ -28,6 +28,7 @@ const APPINSTALL = require('./env/appInstall');
 const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
 const SPEED = require('./env/deviceSpeed');
+const REC = require('./gen/recorder');
 const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE } = require('./generator/standardFramework');
 const { cloneFramework, copyFrameworkAsIs, writeClone, inheritStyle, addHealing } = require('./generator/frameworkClone');
 const U = require('./gen/understand');
@@ -842,6 +843,13 @@ Panel.prototype.prepareLocalDevice = async function prepareLocalDevice(udid, { a
     if (target && /^emulator-/.test(target.id)) bringEmulatorToFront();
     return target ? target.id : null;
   });
+};
+
+/** 0.10.17 (D89): what is being recorded, for the Screen analyzer (typed values are not sent back). */
+Panel.prototype.recordingView = function recordingView() {
+  const R = this.recording; if (!R) return null;
+  return { caseKey: R.caseKey, caseId: R.caseId, title: R.title, startedAt: R.startedAt,
+    steps: R.steps.map((x) => ({ kind: x.kind, text: x.text, name: x.name || '', screen: x.screen || '', skipped: !!x.skipped, note: x.note || '', secretAsked: !!x.secretAsked, valueKept: !!x.value, hasLocator: (x.locators || []).length > 0 })) };
 };
 
 /** Windows: put the emulator window in front so the run can be watched (best effort, nothing happens elsewhere). */
@@ -2249,7 +2257,77 @@ Object.assign(Panel.prototype.handlers, {
    * pixels), type text, Back, Enter, scroll. Taps on confirm/pay/send-like elements are confirmed first. The panel
    * captures the screen again afterwards. Typed text is not logged or returned.
    */
-  async screenAction({ kind, index, x, y, text }) {
+  /** 0.10.17 (D89): an action on the device; while recording, it also becomes a step of the chosen test case. */
+  async screenAction(args) {
+    const cap = this.lastCapture;
+    const r = await Panel.prototype.handlers.screenActionRun.call(this, args);
+    if (r && !r.cancelled && this.recording) {
+      const R = this.recording; const a = args || {};
+      let el = null;
+      if (a.kind === 'tap' && cap) {
+        el = a.index !== undefined && a.index !== null ? (cap.elements || []).find((e) => e.index === Number(a.index)) : DEVACT.elementAt(cap.elements, Number(a.x), Number(a.y));
+        if (el) R.lastField = { el, name: a.name, screen: a.screen };
+      }
+      const field = a.kind === 'type' ? R.lastField : null;
+      const s = REC.recordStep({ kind: a.kind, el: a.kind === 'type' ? (field && field.el) : el, name: a.kind === 'type' ? (field && field.name) : a.name,
+        screen: a.kind === 'type' && field ? field.screen : a.screen, text: a.text });
+      if (s && el && cap && !cap.cloud) { try { s.fingerprint = fingerprintOf(cap, el); } catch { /* optional */ } }
+      if (s) R.steps.push(s);
+    }
+    return { ...(r || {}), recording: this.recordingView() };
+  },
+
+  /** 0.10.17 (D89): start recording the steps of a test case from the Screen analyzer. */
+  recordStart({ caseKey }) {
+    const ctx = this.genCtx();
+    const tc = ctx.cases.load().cases[caseKey]; if (!tc) throw new Error('Choose the test case to record the steps for.');
+    this.recording = { caseKey, caseId: tc.id, title: tc.fields.title || tc.fields.description || '', steps: [], startedAt: new Date().toISOString(), lastField: null };
+    return this.recordingView();
+  },
+  recordState() { return this.recordingView(); },
+  recordDrop({ i }) { if (this.recording) this.recording.steps.splice(Number(i), 1); return this.recordingView(); },
+  recordDiscard() { this.recording = null; return null; },
+  /** Use the recorded steps as the test case's steps: locators saved and linked, typed values kept as answers (secrets only as env:NAME). */
+  recordSave() {
+    const R = this.recording; if (!R) throw new Error('Nothing is being recorded.');
+    let steps = R.steps.filter((s) => !s.skipped && s.text);
+    // a tap on a field right before typing into it is part of typing
+    steps = steps.filter((s, i) => !(s.kind === 'tap' && steps[i + 1] && steps[i + 1].kind === 'type' && steps[i + 1].name === s.name));
+    if (!steps.length) throw new Error('No steps were recorded yet: tap elements in the list, type, or use Back / Scroll while recording.');
+    const ctx = this.genCtx(); const key = R.caseKey;
+    if (!ctx.cases.load().cases[key]) throw new Error('That test case is not there any more.');
+    const db = ctx.repo.load(); const links = ctx.links; const answers = ctx.answers;
+    const L = (links[key] = links[key] || {}); const A = (answers.cases[key] = answers.cases[key] || {});
+    let saved = 0;
+    for (const s of steps) {
+      if (s.name && (s.locators || []).length) {
+        let elKey = null;
+        for (const l of s.locators) {
+          const r = ctx.repo.add(db, { name: s.name, screen: s.screen, platform: 'android', strategy: l.strategy, value: l.value, source: 'recording', fingerprint: s.fingerprint || null });
+          if (r.key && !elKey) elKey = r.key; if (r.added) saved++;
+        }
+        if (elKey) L[s.name] = elKey;
+      }
+      if (s.kind === 'type' && s.value) { const dk = U.parseAction(s.text, {}).dataKey; if (dk) A[`value:${dk}`] = s.value; }
+    }
+    A.recorded = steps.map((s) => s.text); A.recordedAt = new Date().toISOString();
+    ctx.repo.save(db); ctx.saveLinks(links); ctx.saveAnswers(answers);
+    this.recording = null;
+    return { caseKey: key, caseId: R.caseId, steps: A.recorded.length, saved, secretsToAnswer: steps.filter((s) => s.secretAsked).map((s) => s.name) };
+  },
+  /** Go back to the test case's own steps (from the sheet). */
+  recordClear({ caseKey }) {
+    const ctx = this.genCtx(); const answers = ctx.answers;
+    if (answers.cases[caseKey]) { delete answers.cases[caseKey].recorded; delete answers.cases[caseKey].recordedAt; ctx.saveAnswers(answers); }
+    return { ok: true };
+  },
+  /** Cases to record for (id, title, whether steps are already recorded). */
+  recordCases() {
+    const ctx = this.genCtx(); const answers = ctx.answers;
+    return Object.values(ctx.cases.load().cases).map((c) => ({ key: c.key, id: c.id, title: c.fields.title || c.fields.description || '', status: c.status, recorded: ((answers.cases[c.key] || {}).recorded || []).length }));
+  },
+
+  async screenActionRun({ kind, index, x, y, text }) {
     const cap = this.lastCapture;
     if (cap && cap.cloud) {
       if (!this.cloudScreen || this.cloudScreen.closed) throw new Error('The cloud phone was closed. Press "Start the cloud phone" again, or use the device on this computer.');
@@ -2752,18 +2830,30 @@ ${path.relative(fw.path, dest)} — ${what}.`, { modal: true }, now === null ? '
       screens: Object.entries(screens).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([name, n]) => ({ name, n })) };
   },
 
-  screenSave({ items }) {
+  screenSave({ items, links }) {
     const ctx = this.genCtx(); const db = ctx.repo.load(); let added = 0;
-    const cap = this.lastCapture;
+    const cap = this.lastCapture; const keyOf = {};
     for (const it of items) {
       const el = cap && it.index !== undefined ? cap.elements.find((e) => e.index === it.index) : null;
       const fingerprint = el ? fingerprintOf(cap, el) : null;
       for (const l of it.locators.filter((x) => x.unique)) {
-        if (ctx.repo.add(db, { name: it.name, screen: it.screen, platform: it.platform || 'android', strategy: l.strategy, value: l.value, source: 'screen', appVersion: it.appVersion || '', fingerprint }).added) added++;
+        const r = ctx.repo.add(db, { name: it.name, screen: it.screen, platform: it.platform || 'android', strategy: l.strategy, value: l.value, source: 'screen', appVersion: it.appVersion || '', fingerprint });
+        if (r.added) added++; if (r.key && keyOf[it.index] === undefined) keyOf[it.index] = r.key;
       }
     }
     ctx.repo.save(db);
-    return { added };
+    // 0.10.17 (D89): "Capture this screen" from Generate - each element the tests need is linked to the captured one picked for it
+    const linked = []; const notLinked = [];
+    if (Array.isArray(links) && links.length) {
+      const L = ctx.links;
+      for (const k of links) {
+        const elKey = keyOf[k.index];
+        if (!elKey || !k.caseKey || !k.target) { if (k && k.target) notLinked.push(k.target); continue; }
+        (L[k.caseKey] = L[k.caseKey] || {})[k.target] = elKey; linked.push(k.target);
+      }
+      ctx.saveLinks(L);
+    }
+    return { added, linked: [...new Set(linked)], notLinked: [...new Set(notLinked)] };
   },
 });
 

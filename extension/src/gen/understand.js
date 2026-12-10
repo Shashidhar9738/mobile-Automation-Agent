@@ -253,7 +253,9 @@ function analyzeCase(tc, answers = {}, opts = {}) {
 
   // steps
   const steps = []; let n = 0;
-  for (const raw of (tc.steps && tc.steps.length ? tc.steps : String(f.steps || '').split(/\n+/).filter(Boolean))) {
+  // 0.10.17 (D89): steps recorded in the Screen analyzer are used instead of the sheet's steps
+  const recorded = Array.isArray(A.case.recorded) && A.case.recorded.length ? A.case.recorded : null;
+  for (const raw of (recorded || (tc.steps && tc.steps.length ? tc.steps : String(f.steps || '').split(/\n+/).filter(Boolean)))) {
     n++;
     const parts = splitCompound(raw);
     parts.forEach((p, i) => {
@@ -332,7 +334,7 @@ function analyzeCase(tc, answers = {}, opts = {}) {
   const counts = { explicit: 0, interpreted: 0, 'needs-confirmation': 0 };
   items.forEach((x) => { counts[x.category] = (counts[x.category] || 0) + 1; });
   const targets = [...new Set(items.filter((x) => x.target).map((x) => x.target))];
-  return { key: tc.key, id: tc.id, title: f.title || f.description || '', description: f.description || '', module: f.module || '', priority: f.priority || '', type: f.type || '', data, login,
+  return { key: tc.key, id: tc.id, recordedSteps: recorded ? recorded.length : 0, title: f.title || f.description || '', description: f.description || '', module: f.module || '', priority: f.priority || '', type: f.type || '', data, login,
     preconditions, steps, checks, questions, counts, targets, ready: questions.length === 0 };
 }
 

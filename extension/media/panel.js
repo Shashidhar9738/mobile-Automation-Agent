@@ -54,8 +54,12 @@
   }
   /** One action on the device (Screen analyzer), then the screen is captured again so the next step can be seen. */
   async function devAction(args) {
+    // 0.10.17: the screen name and the element's name go along, so a recording knows them
+    const capEl = S.cap && args.index !== undefined ? S.cap.elements.find((e) => e.index === args.index) : null;
+    args = { ...args, screen: ($('#capScreen') && $('#capScreen').value.trim()) || S.capScreen || '', name: capEl ? (capEl.label || ((S.capAi && S.capAi.names[capEl.index]) || '')) : '' };
     await act(async () => {
       const r = await call('screenAction', args); if (r.cancelled) return;
+      S.rec = r.recording || null;
       await new Promise((ok) => setTimeout(ok, args.kind === 'type' ? 300 : 1500));   // let the app react
       const keepName = args.kind === 'type';
       S.cap = await call('screenCapture', { cloud: S.scrSrc === 'cloud' }); S.capAi = null; S.capSel = new Set(S.cap.elements.filter((e) => e.label && e.locators.some((l) => l.unique)).map((e) => e.index));
@@ -935,7 +939,8 @@
     const total = screens.reduce((n, [, v]) => n + v.size, 0);
     return `<div class="card"><h3><span class="badge warn">${total} element(s) without a locator</span></h3>
       <p class="small">The scripts are written, but tests that use these elements stay <b>DRAFT</b> (switched off) until each element has a locator. Get them in one of these ways, then press <b>Preview</b> again — the drafts become ready:</p>
-      <ol class="small"><li><b>Capture the screen</b> (best): open the app at that screen on the emulator or a LambdaTest phone, capture, tick the elements and save. Name the screen as shown here.</li>
+      <ol class="small"><li><b>Capture the screen</b> (best): press <b>Capture this screen</b> below, open the app at that screen and capture — the agent shows which captured element each test needs; <b>Save and link</b> brings you back here with the scripts previewed again.</li>
+        <li><b>Record the steps</b>: in the Screen analyzer, choose the test case, press <b>Record</b> and do the test from there — each tap, typed value and Back becomes a step with its locator, and the script is generated. <button class="btn link" data-go="screen">Open the Screen analyzer</button></li>
         <li><b>Import from LocatorForge</b>: upload the app build; every element of every screen is added at once.</li>
         <li><b>Record the app on LambdaTest</b> (Cloud devices → Explore the app): the agent opens the screens itself.</li>
         <li><b>By hand</b>: in "Understand" above, open "add a locator by hand" next to the element.</li></ol>
@@ -1038,6 +1043,59 @@
   async function loadHeal() { try { S.heal = await call('healingList'); } catch (e) { toast(e.message, true); } render(); }
 
   // ---------------------------------------------------------------- screen analyzer (C18–C20)
+  /** 0.10.17: the captured element that best matches a name the tests use ('' = none good enough). */
+  function needGuess(target, els) {
+    const words = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !/^(the|a|an|button|field|icon|tab|link|text|option)$/.test(w));
+    const tw = words(target); if (!tw.length) return '';
+    let best = ''; let score = 0;
+    for (const e of els) {
+      const ew = words(e.label); if (!ew.length) continue;
+      const common = tw.filter((w) => ew.some((x) => x === w || (w.length > 3 && (x.startsWith(w) || w.startsWith(x))))).length;
+      const sc = common / Math.max(tw.length, ew.length);
+      if (sc > score) { score = sc; best = String(e.index); }
+    }
+    return score >= 0.5 ? best : '';
+  }
+  function needEls() { const AIN = S.capAi || { names: {} }; return (S.cap ? S.cap.elements : []).filter((e) => e.label || AIN.names[e.index]).map((e) => (e.label ? e : { ...e, label: AIN.names[e.index] })); }
+  /** What the person picked (or the agent guessed) for each needed element: [{caseKey, target, index}]. */
+  function needPicks() {
+    const els = needEls(); const out = [];
+    for (const it of S.capNeed.items) {
+      const v = S.capNeed.pick[it.target] !== undefined ? S.capNeed.pick[it.target] : needGuess(it.target, els);
+      if (v !== '' && v !== undefined) out.push({ caseKey: it.caseKey, target: it.target, index: Number(v) });
+    }
+    return out;
+  }
+  function needCard() {
+    const N = S.capNeed; if (!N || !N.items.length) return '';
+    const els = needEls(); const targets = [...new Set(N.items.map((x) => x.target))];
+    if (!S.cap) return `<div class="card"><h3>Your tests need ${targets.length} element(s) on "${esc(N.screen)}"</h3><p class="small">${targets.map((t) => `"${esc(t)}"`).join(', ')}. Open the app at that screen (use the controls below if you like), then press <b>Capture</b>.</p><button class="btn link" data-act="capNeedCancel">not now</button></div>`;
+    return `<div class="card"><h3>What your tests need on "${esc(N.screen)}"</h3>
+      <p class="small">The agent picked the captured element that matches each one — check them and change any that are wrong. <b>Save</b> saves and links them to the tests, then goes back to Generate and previews again.</p>
+      <table class="small"><tr><th>The tests need</th><th>Captured element</th></tr>${targets.map((t) => {
+        const cur = N.pick[t] !== undefined ? N.pick[t] : needGuess(t, els); const n = N.items.filter((x) => x.target === t).length;
+        return `<tr><td><b>"${esc(t)}"</b>${n > 1 ? ` <span class="muted">(${n} tests)</span>` : ''}</td><td><select data-needpick="${esc(t)}" aria-label="Captured element for ${esc(t)}"><option value="">— not on this screen —</option>${els.map((e) => `<option value="${e.index}" ${String(e.index) === String(cur) ? 'selected' : ''}>${esc(e.label)} (${esc(e.kind || '')})</option>`).join('')}</select></td></tr>`; }).join('')}</table>
+      <div class="row"><button class="btn" data-act="capSave" ${S.busy ? 'disabled' : ''}>Save and link</button><button class="btn link" data-act="capNeedCancel">not now</button></div></div>`;
+  }
+  /** 0.10.17: record a test case's steps by using the device from here. */
+  function recCard() {
+    if (S.rec === undefined) { S.rec = null; call('recordState').then((r) => { S.rec = r; render(); }).catch(() => {}); }
+    if (S.recCases === undefined || S.recCases === null) { S.recCases = []; call('recordCases').then((r) => { S.recCases = r; render(); }).catch(() => {}); }
+    const R = S.rec;
+    if (!R) {
+      const cs = S.recCases || [];
+      const pre = cs.find((x) => x.status === 'draft') || cs[0];
+      const done = cs.filter((x) => x.recorded);
+      return `<div class="card"><h3>Record the steps of a test case</h3>
+        <p class="small">Choose the test case, open the app at the screen where the test starts, press <b>Record</b>, then do the test here: tap elements (in the list or on the screenshot), type, Back, Enter, Scroll. Each action becomes a step and its element is saved and linked. <b>Stop and use</b> makes them the test case's steps and generates its script. A typed value is kept for the test; for a PIN, password or OTP type <code>env:NAME</code> (the value itself is never kept).</p>
+        <div class="row"><select id="recCase" aria-label="Test case to record" data-css="max-width:420px">${cs.map((x) => `<option value="${esc(x.key)}" ${pre && x.key === pre.key ? 'selected' : ''}>${esc(x.id)} — ${esc(x.title.slice(0, 70))}${x.recorded ? ' (recorded)' : ''}</option>`).join('')}</select>
+        <button class="btn" data-act="recStart" ${S.busy || !cs.length ? 'disabled' : ''}>● Record</button></div>
+        ${done.length ? `<details><summary class="small">${done.length} test case(s) use recorded steps</summary><ul class="clean small">${done.map((x) => `<li>${esc(x.id)}: ${x.recorded} step(s) <button class="btn link" data-act="recClear" data-key="${esc(x.key)}">use the sheet's steps again</button></li>`).join('')}</ul></details>` : ''}</div>`;
+    }
+    return `<div class="card" data-css="border-color:var(--bad, #c33)"><h3><span class="badge bad">● Recording</span> ${esc(R.caseId)} — ${esc(R.title.slice(0, 80))}</h3>
+      ${R.steps.length ? `<ol class="small">${R.steps.map((s, i) => `<li>${s.skipped ? `<span class="muted">${esc(s.note)}</span>` : `${esc(s.text)} <span class="muted">on ${esc(s.screen)}</span>${s.kind === 'type' ? (s.valueKept ? ' <span class="badge ok">value kept</span>' : ' <span class="badge warn">value asked as env:NAME</span>') : ''}${s.name && !s.hasLocator && s.kind === 'tap' ? ' <span class="badge warn">no unique locator</span>' : ''}`} <button class="btn link" data-act="recDrop" data-i="${i}" aria-label="Remove step ${i + 1}">remove</button></li>`).join('')}</ol>` : '<p class="small muted">No steps yet: use the device from here.</p>'}
+      <div class="row"><button class="btn" data-act="recSave" ${S.busy || !R.steps.length ? 'disabled' : ''}>■ Stop and use these steps</button><button class="btn link" data-act="recDiscard">discard</button></div></div>`;
+  }
   pages.screen = () => {
     const c = S.state.client;
     if (!c) return `<h1>Screen analyzer</h1><div class="help">Add a client first.</div>`;
@@ -1065,10 +1123,11 @@
       ${!onCloud && ready === false ? '<span class="badge warn">Appium or the device is not ready</span> <button class="btn link" data-go="setup">Computer setup</button>' : ''}
       <span class="muted small">${onCloud ? 'Each capture and action goes through the cloud, so it takes a few seconds.' : 'The first capture on a device takes about a minute (Appium installs its helper app).'}</span></div>
       <div class="card"><h3>Use the device from here</h3>
-        <p class="muted small">Move through the app without touching the device: click a point on the screenshot or <b>tap</b> next to an element, type, go back or scroll. ${cap ? 'The screen is captured again after each action.' : 'Capture the screen first to tap elements.'} Buttons that confirm, pay or send ask you first. Typed text is not saved; type <code>env:NAME</code> to type the value of an environment variable (for example a PIN).</p>
+        <p class="muted small">Move through the app without touching the device: click a point on the screenshot or <b>tap</b> next to an element, type, go back or scroll. ${cap ? 'The screen is captured again after each action.' : 'Capture the screen first to tap elements.'} Buttons that confirm, pay or send ask you first. Typed text is not saved (while recording steps, it is kept for that test — not for PIN, password or OTP fields); type <code>env:NAME</code> to type the value of an environment variable (for example a PIN).</p>
         <div class="row"><input type="text" id="devText" placeholder="text to type into the selected field" aria-label="Text to type on the device" autocomplete="off"><button class="btn secondary" data-act="devType" ${S.busy ? 'disabled' : ''}>Type</button>
           <button class="btn secondary" data-act="devKey" data-k="back" ${S.busy ? 'disabled' : ''}>Back</button><button class="btn secondary" data-act="devKey" data-k="enter" ${S.busy ? 'disabled' : ''}>Enter</button>
-          <button class="btn secondary" data-act="devKey" data-k="scrollDown" ${S.busy ? 'disabled' : ''}>Scroll down</button><button class="btn secondary" data-act="devKey" data-k="scrollUp" ${S.busy ? 'disabled' : ''}>Scroll up</button></div></div>`;
+          <button class="btn secondary" data-act="devKey" data-k="scrollDown" ${S.busy ? 'disabled' : ''}>Scroll down</button><button class="btn secondary" data-act="devKey" data-k="scrollUp" ${S.busy ? 'disabled' : ''}>Scroll up</button></div></div>
+      ${recCard()}${needCard()}`;
     if (!cap) return intro + head + langCard();
     const AIN = S.capAi || { names: {} };
     const els = cap.elements.filter((e) => e.label || AIN.names[e.index]).map((e) => (e.label ? e : { ...e, label: AIN.names[e.index], aiNamed: true }));
@@ -1759,7 +1818,28 @@
         S.cloudScr = r.info; S.cap = r.cap; S.capAi = null; S.capSel = new Set(S.cap.elements.filter((e) => e.label && e.locators.some((l) => l.unique)).map((e) => e.index));
         if (!S.capScreenFixed) S.capScreen = (S.cap.device.currentActivity || '').replace(/^.*\./, '').replace(/Activity$/, '') || '';
       }, 'The cloud phone is open. Move to the screen you want, then capture it.'); break;
-      case 'capFor': S.capScreen = b.dataset.sc; S.capScreenFixed = true; S.cap = null; go('screen'); toast(`Open the app at the "${b.dataset.sc}" screen, then press Capture. The screen name is filled in.`); break;
+      case 'capFor': {
+        // 0.10.17: the analyzer knows which elements the tests need on this screen, links them on Save and comes back here
+        const sc = b.dataset.sc; const un = ((S.gen && S.gen.preview && S.gen.preview.unresolved) || []).filter((u) => (u.screen || 'App') === sc);
+        S.capNeed = { screen: sc, items: un.map((u) => ({ caseKey: u.caseKey, target: u.target })), pick: {} };
+        S.capScreen = sc; S.capScreenFixed = true; S.cap = null; go('screen');
+        toast(`Open the app at the "${sc}" screen, then press Capture. The agent then shows which captured element each test needs.`); break;
+      }
+      case 'capNeedCancel': S.capNeed = null; render(); break;
+      case 'recStart': { const k = $('#recCase') && $('#recCase').value; if (!k) { toast('Choose the test case to record first.', true); return; }
+        await act(async () => { S.rec = await call('recordStart', { caseKey: k }); }, 'Recording. Each tap (in the element list or on the screenshot), typed text, Back, Enter and scroll is a step now.'); break; }
+      case 'recDrop': await act(async () => { S.rec = await call('recordDrop', { i: +b.dataset.i }); }); break;
+      case 'recDiscard': await act(async () => { S.rec = await call('recordDiscard'); }, 'Recording discarded.'); break;
+      case 'recClear': await act(async () => { await call('recordClear', { caseKey: b.dataset.key }); S.recCases = null; }, 'The test case uses its own steps again.'); break;
+      case 'recSave': await act(async () => {
+        const r = await call('recordSave'); S.rec = null; S.recCases = null; S.locs = null; S.allEls = undefined;
+        // straight to Generate with that test case, analysed and previewed
+        S.gen = { sel: new Set([r.caseKey]) }; go('generator');
+        const an = await call('genAnalyze', { keys: [r.caseKey] }); S.gen.analyses = an.analyses; S.gen.login = an.login;
+        S.gen.preview = await call('genPreview', { keys: [r.caseKey] });
+        const c = S.gen.preview.cases.find((x) => x.key === r.caseKey);
+        toast(`${r.steps} recorded step(s) are now the steps of ${r.caseId} (${r.saved} locator(s) saved).${r.secretsToAnswer.length ? ` Answer the value of ${r.secretsToAnswer.join(', ')} as env:NAME below.` : ''} ${c ? (c.draft ? `Still DRAFT: ${c.reasons.join('; ')}` : 'The script is ready - press Write to save it in the project.') : ''}`);
+      }); break;
       case 'runWatch': await act(async () => { await call('runWatch'); }); break;
       case 'tdAdd': (S.tdRows = S.tdRows || []).push({ key: '', value: '' }); S.tdOpen = true; render(); break;
       case 'tdDel': S.tdRows.splice(+b.dataset.i, 1); S.tdOpen = true; render(); break;
@@ -1777,9 +1857,25 @@
         const screen = $('#capScreen').value.trim();
         if (!screen) { toast('Please give this screen a name first, e.g. "Login".', true); return; }
         S.capScreen = screen; S.capScreenFixed = false;
-        const items = S.cap.elements.filter((e) => S.capSel.has(e.index)).map((e) => ({ index: e.index, name: e.label || ((S.capAi && S.capAi.names[e.index]) || ''), screen, locators: e.locators }));
+        // 0.10.17: elements the tests need (from "Capture this screen") are saved and linked to them, even when not ticked
+        const need = S.capNeed ? needPicks() : [];
+        const want = new Set([...S.capSel, ...need.map((x) => x.index)]);
+        const items = S.cap.elements.filter((e) => want.has(e.index)).map((e) => ({ index: e.index, name: e.label || ((S.capAi && S.capAi.names[e.index]) || '') || (need.find((x) => x.index === e.index) || {}).target || '', screen, locators: e.locators }));
         if (!items.length) { toast('Tick at least one element.', true); return; }
-        await act(async () => { const r = await call('screenSave', { items }); S.locs = null; toast(`${r.added} locator(s) saved for ${items.length} element(s) on "${screen}". Existing ones were kept.`); });
+        await act(async () => {
+          const r = await call('screenSave', { items, links: need });
+          S.locs = null; S.allEls = undefined;
+          let msg = `${r.added} locator(s) saved for ${items.length} element(s) on "${screen}".`;
+          if (S.capNeed && S.gen && S.gen.analyses) {
+            // back to Generate: the tests that waited for this screen are understood and previewed again
+            S.capNeed = null; go('generator');
+            const an = await call('genAnalyze', { keys: S.gen.analyses.map((x) => x.key) }); S.gen.analyses = an.analyses; S.gen.login = an.login;
+            S.gen.preview = await call('genPreview', { keys: S.gen.analyses.map((x) => x.key) }); S.gen.result = null;
+            const still = (S.gen.preview.unresolved || []).filter((u) => (u.screen || 'App') === screen).length;
+            msg += ` ${r.linked.length} element(s) linked to the tests.${r.notLinked.length ? ` Not linked (no unique locator): ${r.notLinked.join(', ')}.` : ''} Previewed again: ${S.gen.preview.cases.filter((c) => !c.draft).length} ready, ${S.gen.preview.cases.filter((c) => c.draft).length} draft${still ? `, ${still} element(s) of "${screen}" still missing` : ''}. Press "Write to the project" to save the scripts.`;
+          } else if (r.linked.length) msg += ` ${r.linked.length} element(s) linked to the tests.`;
+          toast(msg);
+        });
         break;
       }
       // ---- locator repository
@@ -1950,6 +2046,7 @@
     if (t.id === 'impHeader') { const n = Number(t.value); if (!Number.isInteger(n) || n < 1) { toast('Please enter a row number, e.g. 1.', true); return; } await act(async () => { S.imp = await call('importConfigure', { headerRow: n }); }); }
     if (t.dataset && t.dataset.map !== undefined) await act(async () => { S.imp = await call('importConfigure', { mapping: [{ col: Number(t.dataset.map), field: t.value }] }); });
     if (t.id === 'genSuite') { S.gen.suite = t.value; render(); }
+    if (t.dataset && t.dataset.needpick !== undefined && S.capNeed) { S.capNeed.pick[t.dataset.needpick] = t.value; return; }
     if (t.name === 'runMode') { S.run.mode = t.value; S.runNeedsConfirm = null; render(); }
     if (t.name === 'runTarget') { S.run.target = t.value; render(); }
     if (t.dataset && t.dataset.rtunnel !== undefined && S.run) { S.run.props['mobile.lambdaTest.tunnel'] = t.checked ? ((S.runPlan && S.runPlan.tunnel || {}).kind === 'team' ? '' : 'true') : 'false'; render(); return; }
