@@ -1,5 +1,5 @@
 <idea-plugin>
-  <id>com.mobileagent.intellij</id>
+  <id>com.shashidharyadala.mobileautomationagent</id>
   <name>Mobile Automation Agent</name>
   <version>0.9.9</version>
   <vendor>Shashidhar Yadala</vendor>
@@ -12,7 +12,7 @@
     <br/><br/>Needs <b>Node.js 18+</b> on the computer. GitHub Copilot Chat in IntelliJ can use the agent's tools; the
     in-panel AI steps need the VS Code version.
   ]]></description>
-  <change-notes><![CDATA[Run tests: run single test methods or classes (▷), or only some modules of a TestNG suite. Every run gets its own HTML report (and Allure report when the Allure tool is installed), opened from Reports &amp; history. Generated projects wait up to 60 s for slow-starting apps (splash screens). "Enter mobile number and PIN" becomes two steps filled from test data; multi-line preconditions no longer break compiling; easier secret rows; app id filled into agent-created projects.]]></change-notes>
+  <change-notes><![CDATA[First Marketplace release (0.10.25). Turn manual test cases or a screen recording into Java + Appium + TestNG scripts in your project's framework style; every change is shown for review first. Run on a phone, an emulator, LambdaTest or BrowserStack: the cloud device name and OS are checked before a run, the LambdaTest tunnel starts by itself with a fresh name per run, and Android permission pop-ups are accepted. Steps such as "Press Enter" and "Tap Language, then tap English" are understood. Generated projects press Android's Allow when a permission dialog covers the app and wait longer for slow app starts.]]></change-notes>
   <depends>com.intellij.modules.platform</depends>
 
   <extensions defaultExtensionNs="com.intellij">
