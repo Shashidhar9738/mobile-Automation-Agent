@@ -103,7 +103,7 @@ function generateStyled(o) {
   const registry = S.registry ? readPropsMap(path.join(o.root, S.registry.file)) : new Map();
   const messages = S.messages ? readPropsMap(path.join(o.root, S.messages.file)) : new Map();
   const msgByValue = new Map(); for (const [k, v] of messages) if (!msgByValue.has(v)) msgByValue.set(v, k);
-  const regAdd = {}; const msgAdd = {}; const dataAdd = {};
+  const regAdd = {}; const msgAdd = {}; const dataAdd = {}; const caseOwned = [];
   const notes = [];
   // OTP after log-in (C58): the client has an OTP link and this framework has no OTP step of the agent's yet (a copy
   // has S.otp) → the agent's OtpFlow is added as a NEW class; the team's own OTP helpers (which may print the code)
@@ -323,12 +323,21 @@ function generateStyled(o) {
             typedSecret = true;
             break;
           }
+          if (SECRET.test(s.target || '') && s.plainSecret && S.testData) {
+            // 0.10.26: the PIN typed on the test case itself: it goes to the test-data file, never into the code
+            const key = keySafe(`${idKey}_${s.dataKey || camel(s.target)}`);
+            dataAdd[key] = s.value; caseOwned.push(key);
+            const val = `${S.testData.reader}(${javaStr(key)})`;
+            lines.push(`${call(H.type, H.type.params.length === 3 ? [el, val, javaStr(lastName || s.target)] : [el, val])};   // ${s.text}`);
+            typedSecret = true;
+            break;
+          }
           if (SECRET.test(s.target || '')) {
             reasons.push(`"${s.target}" is a secret — take it from your framework's own data source (for example the login/credentials data), not from the test case`);
             note(`NOT AUTOMATED YET: ${s.text} (secret value)`); break;
           }
           const key = keySafe(`${idKey}_${s.dataKey || camel(s.target)}`);
-          if (s.value === null || s.value === undefined) { reasons.push(`no value for "${s.target}"`); dataAdd[key] = dataAdd[key] || null; } else if (s.value === FILL_IN) { dataAdd[key] = fillIn(`${s.target} (${a.id})`); required.push(key); } else dataAdd[key] = s.value;
+          if (s.value === null || s.value === undefined) { reasons.push(`no value for "${s.target}"`); dataAdd[key] = dataAdd[key] || null; } else if (s.value === FILL_IN) { dataAdd[key] = fillIn(`${s.target} (${a.id})`); required.push(key); } else { dataAdd[key] = s.value; if (/^this test case's /.test(s.valueFrom || '')) caseOwned.push(key); }
           if (!S.testData) { reasons.push('no test-data reader learned'); note(`NOT AUTOMATED YET: ${s.text}`); break; }
           const val = `${S.testData.reader}(${javaStr(key)})`;
           lines.push(`${call(H.type, H.type.params.length === 3 ? [el, val, javaStr(lastName || s.target)] : [el, val])};   // ${s.text}`);
@@ -542,7 +551,7 @@ ${testClasses.map((c) => `            <class name="${c}"/>`).join('\n')}
     if (S.messages.otherLanguages.length) notes.push(`New expected texts were added to ${S.messages.file} only. Translate them in ${S.messages.otherLanguages.join(', ')} before running in another language.`);
   }
   if (Object.keys(dataAdd).length) {
-    if (S.testData) appends.push({ file: S.testData.file, entries: dataAdd, label: 'Test data (copied from the test cases)' });
+    if (S.testData) appends.push({ file: S.testData.file, entries: dataAdd, overwrite: caseOwned, label: 'Test data (copied from the test cases)' });
     else notes.push('No test-data file was found in this framework; values stay in the test-case file.');
   }
   if (S.login) notes.push(`Login steps use your framework's own call: ${S.login.statement}`);

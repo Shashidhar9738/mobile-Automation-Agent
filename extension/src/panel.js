@@ -21,7 +21,7 @@ const { checkLocatorForge } = lf;
 const { CopilotProvider } = require('./ai/copilot');
 const { readSpreadsheet, parseCsv } = require('./import/sheets');
 const TC = require('./import/testCases');
-const { CaseStore, STATUSES, findIdsInProject } = require('./import/caseStore');
+const { CaseStore, STATUSES, findIdsInProject, EDITABLE: CS_EDITABLE } = require('./import/caseStore');
 const doctor = require('./env/doctor');
 const MAVENPREP = require('./env/mavenPrep');
 const APPINSTALL = require('./env/appInstall');
@@ -35,6 +35,7 @@ const U = require('./gen/understand');
 const AI = require('./gen/aiUnderstand');
 const REVIEW = require('./ai/codeReview');
 const CG = require('./gen/codegen');
+const DF = require('./gen/dataFiles');
 const { lint } = require('./gen/lint');
 const SCRIPTS = require('./gen/scriptIndex');
 const { aiGenerate } = require('./gen/aiGenerate');
@@ -402,7 +403,7 @@ Panel.prototype.handlers = {
       lastResult: results[c.key] ? results[c.key][0] : null,
       key: c.key, id: c.id, title: c.fields.title || c.fields.description || '', module: c.fields.module || '', subModule: c.fields.subModule || '',
       priority: c.fields.priority || '', type: c.fields.type || c.fields.polarity || '', platform: c.fields.platform || '',
-      steps: c.steps.length, hasExpected: !!c.fields.expected, status: c.status, statusNote: c.statusNote || '', missingInSource: !!c.missingInSource,
+      steps: c.steps.length, hasExpected: !!c.fields.expected, data: c.data ? { mobile: !!c.data.mobile_number, pin: !!c.data.pin, amount: !!c.data.amount } : null, edited: !!c.edited, status: c.status, statusNote: c.statusNote || '', missingInSource: !!c.missingInSource,
       existing: c.existingAutomation ? c.existingAutomation.length : 0, source: `${c.source.originalName} › ${c.source.sheet} › row ${c.source.rows[0]}`,
       suites: Object.values(db.suites).filter((s) => s.keys.includes(c.key)).map((s) => s.name),
     }));
@@ -447,7 +448,49 @@ Panel.prototype.handlers = {
     const fwPath = ((this.store.get(this.activeId()) || {}).framework || {}).path;
     const entry = new RunStore(this.caseDir()).readMap()[key];
     const script = SCRIPTS.scriptFor(SCRIPTS.createIndex(fwPath && fs.existsSync(fwPath) ? fwPath : null), entry, c.id);
-    return { ...c, script, labels: Object.fromEntries(TC.FIELDS.map((f) => [f.key, f.label])) };
+    return { ...c, script, labels: Object.fromEntries(TC.FIELDS.map((f) => [f.key, f.label])), editable: CS_EDITABLE };
+  },
+
+  /** 0.10.26: the case's own Mobile number / PIN / Amount, for one case or every selected case. A plain PIN is accepted. */
+  caseSetData({ keys, values }) {
+    const ks = (Array.isArray(keys) ? keys : []).filter(Boolean); if (!ks.length) throw new Error('Choose at least one test case.');
+    const v = values || {};
+    if (v.mobile_number && !/^\+?[\d\s-]{4,20}$/.test(String(v.mobile_number).trim()) && !/^env:[A-Za-z_]\w*$/.test(String(v.mobile_number).trim())) throw new Error('The mobile number can only have digits (and a leading +).');
+    if (v.amount && !/^-?\d[\d,]*(\.\d+)?$/.test(String(v.amount).trim())) throw new Error('The amount must be a number, e.g. 100 or 25.50.');
+    if (v.pin && /\s/.test(String(v.pin).trim())) throw new Error('The PIN cannot contain spaces.');
+    return { changed: new CaseStore(this.caseDir()).setData(ks, v) };
+  },
+
+  /** 0.10.26: change an imported test case. The file's version stays in the history. */
+  caseEdit({ key, fields }) {
+    const r = new CaseStore(this.caseDir()).editCase(key, fields);
+    return { changed: r.changed, detail: Panel.prototype.handlers.caseDetail.call(this, { key }) };
+  },
+
+  /** 0.10.26: every value of the project's test data file(s), to see and edit in one place. */
+  dataFilesGet({ file } = {}) {
+    const ctx = this.genCtx(); const fw = ctx.client.framework;
+    if (!fw || !fs.existsSync(fw.path)) return { files: [], file: null, entries: [], noProject: true };
+    const st = this.styleFor(ctx.id);
+    const files = DF.findDataFiles(fw.path, st && st.testData ? st.testData.file : null);
+    const cur = file && files.includes(file) ? file : files[0] || null;
+    return { files, file: cur, entries: cur ? DF.readDataFile(path.join(fw.path, ...cur.split('/'))) : [], project: path.basename(fw.path) };
+  },
+
+  dataFileSave({ file, set, remove }) {
+    const ctx = this.genCtx(); const fw = ctx.client.framework;
+    if (!fw || !fs.existsSync(fw.path)) throw new Error('This client has no automation project on this computer.');
+    const root = path.resolve(fw.path); const abs = path.resolve(root, ...String(file || '').split('/'));
+    if (!/\.properties$/i.test(abs) || !abs.startsWith(root + path.sep)) throw new Error('Only a .properties file inside the project can be edited here.');
+    const bad = Object.keys(set || {}).filter((k) => !/^[A-Za-z0-9_.\-]+$/.test(k.trim()));
+    if (bad.length) throw new Error(`Not saved: "${bad[0]}" is not a usable name (letters, digits, dot, dash and underscore).`);
+    const r = DF.writeDataFile(abs, { set: set || {}, remove: Array.isArray(remove) ? remove : [] });
+    return { ...r, ...Panel.prototype.handlers.dataFilesGet.call(this, { file }) };
+  },
+
+  caseRevertEdit({ key }) {
+    new CaseStore(this.caseDir()).revertEdit(key);
+    return Panel.prototype.handlers.caseDetail.call(this, { key });
   },
 
   casesSetStatus({ keys, status, note }) { return new CaseStore(this.caseDir()).setStatus(keys, status, note); },
@@ -1456,7 +1499,7 @@ Object.assign(Panel.prototype.handlers, {
     fs.mkdirSync(path.dirname(fpPath), { recursive: true }); fs.writeFileSync(fpPath, JSON.stringify(fps, null, 1));
     const tdPath = path.join(p.root, 'src', 'test', 'resources', 'testdata', 'testdata.properties');
     fs.mkdirSync(path.dirname(tdPath), { recursive: true });
-    const merged = CG.mergeTestData(fs.existsSync(tdPath) ? fs.readFileSync(tdPath, 'utf8') : '', p.gen.testData);
+    const merged = CG.mergeTestData(fs.existsSync(tdPath) ? fs.readFileSync(tdPath, 'utf8') : '', p.gen.testData, { overwrite: p.gen.caseOwned });
     fs.writeFileSync(tdPath, merged.text);
     // 0.10.15: also every key the project's other tests read, so all of them can be filled in in that one file
     if (fs.existsSync(path.join(p.root, '.mobile-agent', 'framework.json'))) CG.syncTestDataKeys(p.root, { defaults: this.loginDefaults(p.clientId) });
@@ -1472,7 +1515,7 @@ Object.assign(Panel.prototype.handlers, {
       cs.recordGenerated(p.gen.cases.filter((c) => !c.draft).map((c) => c.key), p.gen.cases.filter((c) => c.draft).map((c) => c.key));
     }
     this.pendingGen = null;
-    return { reviewId, written, testData: { added: merged.added, conflicts: merged.conflicts }, compile, cases: p.gen.cases.map((c) => ({ id: c.id, draft: c.draft, method: c.method, testClass: c.testClass })) };
+    return { reviewId, written, testData: { added: merged.added, replaced: merged.replaced, conflicts: merged.conflicts }, compile, cases: p.gen.cases.map((c) => ({ id: c.id, draft: c.draft, method: c.method, testClass: c.testClass })) };
   },
 
   // ---------------------------------------------------------------- run tests (C29) + history (C30) + reports (C34) + dashboard (C35)
@@ -3219,12 +3262,12 @@ Panel.prototype.genWriteStyled = async function genWriteStyled(p) {
   for (const a of p.gen.appends) {
     const file = path.join(p.root, ...a.file.split('/'));
     const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const merged = CG.mergeTestData(before, a.entries);
-    if (merged.added.length) {
+    const merged = CG.mergeTestData(before, a.entries, { overwrite: a.overwrite });
+    if (merged.added.length || merged.replaced.length) {
       if (!fs.existsSync(`${file}.agent-backup`)) fs.writeFileSync(`${file}.agent-backup`, before);   // one-time copy of the original
       fs.writeFileSync(file, merged.text);
     }
-    appended.push({ file: a.file, label: a.label, added: merged.added, conflicts: merged.conflicts });
+    appended.push({ file: a.file, label: a.label, added: merged.added, replaced: merged.replaced, conflicts: merged.conflicts });
   }
   let compile = { ran: false };
   const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() });

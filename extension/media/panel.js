@@ -635,6 +635,31 @@
       <div class="row"><button class="btn secondary" data-act="tdAdd">Add a value</button><button class="btn" data-act="tdSave" ${S.busy ? 'disabled' : ''}>Save test data</button>${S.td && S.td.updatedAt ? `<span class="muted small">saved ${esc(new Date(S.td.updatedAt).toLocaleString())}</span>` : ''}</div></details>`;
   }
 
+  /** 0.10.26: every value in the project's test data file(s), edited in one place. */
+  function dataFileCard() {
+    if (S.df === undefined) { S.df = null; call('dataFilesGet', {}).then((r) => { S.df = { ...r, edits: {}, del: new Set(), add: [] }; render(); }).catch(() => { S.df = { files: [], entries: [], edits: {}, del: new Set(), add: [] }; render(); }); }
+    const D = S.df; if (!D) return '';
+    if (D.noProject || !D.files.length) return `<details class="card"><summary><b>Test data file</b> <span class="muted small">— ${D.noProject ? 'no automation project yet' : 'no testdata.properties in the project yet'}</span></summary><p class="muted small">It is created when scripts are generated.</p></details>`;
+    const q = (S.dfQ || '').toLowerCase();
+    const list = D.entries.filter((e) => !q || e.key.toLowerCase().includes(q) || (!e.secret && String(e.value).toLowerCase().includes(q)));
+    const empty = D.entries.filter((e) => !String(D.edits[e.key] !== undefined ? D.edits[e.key] : e.value).trim()).length;
+    const pending = Object.keys(D.edits).filter((k) => { const e = D.entries.find((x) => x.key === k); return e && e.value !== D.edits[k]; }).length + D.del.size + D.add.filter((r) => r.key.trim()).length;
+    const row = (e) => { const v = D.edits[e.key] !== undefined ? D.edits[e.key] : e.value; const gone = D.del.has(e.key);
+      return `<tr ${gone ? 'data-css="opacity:.45"' : ''}><td class="small"><code>${esc(e.key)}</code></td>
+        <td><input type="${e.secret && !D.show ? 'password' : 'text'}" data-dfk="${esc(e.key)}" value="${esc(v)}" ${gone ? 'disabled' : ''} placeholder="${e.secret ? 'value or env:NAME' : 'empty: fill in'}" aria-label="${esc(e.key)}" data-css="width:100%${String(v).trim() ? '' : ';border-color:var(--vscode-inputValidation-warningBorder)'}"></td>
+        <td><button class="btn link" data-act="dfDel" data-key="${esc(e.key)}">${gone ? 'keep' : 'remove'}</button></td></tr>`; };
+    const addRow = (r, i) => `<tr><td><input type="text" data-dfa="key" data-i="${i}" value="${esc(r.key)}" placeholder="e.g. TC_05.amount" aria-label="New name"></td><td><input type="text" data-dfa="value" data-i="${i}" value="${esc(r.value)}" aria-label="New value" data-css="width:100%"></td><td><button class="btn link" data-act="dfAddDel" data-i="${i}">remove</button></td></tr>`;
+    return `<details class="card" ${S.dfOpen !== false ? 'open' : ''} id="dfCard"><summary><b>Test data file</b> <span class="muted small">— ${esc(D.file)} · ${D.entries.length} value(s)${empty ? ` · <span class="warn-text">${empty} empty</span>` : ''}</span></summary>
+      <p class="muted small">Every value the tests read, in one place. Changes are written straight into <code>${esc(D.file)}</code> in ${esc(D.project || 'the project')} (comments and order are kept; the first time, a copy of the original is kept next to it as <code>.agent-backup</code>). No need to generate the scripts again.</p>
+      <div class="row">${D.files.length > 1 ? `<select id="dfFile" aria-label="File">${D.files.map((f) => `<option ${f === D.file ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>` : ''}
+        <input type="text" id="dfQ" placeholder="Search, e.g. TC_01 or pin" value="${esc(S.dfQ || '')}" aria-label="Search test data">
+        <label class="small"><input type="checkbox" data-act="dfShow" ${D.show ? 'checked' : ''}> show PINs and passwords</label>
+        <span class="spacer"></span><button class="btn link" data-act="dfReload" title="Read the file again">reload</button></div>
+      <div class="table-wrap" data-css="max-height:360px;overflow:auto"><table class="small"><tr><th data-css="width:38%">Name</th><th>Value</th><th></th></tr>${list.map(row).join('')}${D.add.map(addRow).join('')}</table>
+      ${!list.length && q ? '<p class="muted small">Nothing matches.</p>' : ''}</div>
+      <div class="row"><button class="btn secondary" data-act="dfAdd">Add a value</button><button class="btn" data-act="dfSave" ${S.busy || !pending ? 'disabled' : ''}>Save ${pending ? `${pending} change(s)` : ''}</button>${pending ? '<button class="btn link" data-act="dfUndo">undo changes</button>' : ''}</div></details>`;
+  }
+
   pages.cases = () => {
     const c = S.state.client;
     if (!c) return `<h1>Test cases</h1><div class="help">Add a client first.</div><button class="btn" data-go="clients">Add a client</button>`;
@@ -651,6 +676,7 @@
     const det = S.caseDetail;
     return `<h1>Test cases</h1>
       <p class="lead">${d.cases.length} test cases for <b>${esc(c.name)}</b>. Click a script name to open it in your editor.</p>
+      ${dataFileCard()}
       ${testDataCard()}
       <div class="tabs" role="group" aria-label="Show">
         ${tabBtn('', 'All', d.cases.length)}${tabBtn('ready', 'Ready', n.ready)}${tabBtn('draft', 'Draft', n.draft)}${tabBtn('none', 'Not generated', n.none)}${n.team ? tabBtn('team', 'Team tests', n.team) : ''}${n.cannot ? tabBtn('cannot', "Can't automate", n.cannot) : ''}
@@ -670,18 +696,21 @@
         <input type="text" id="suiteName" placeholder="Suite name, e.g. Smoke" list="suiteList" aria-label="Suite name" /><datalist id="suiteList">${d.suites.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
         <button class="btn secondary" data-act="suiteAdd">Add to suite</button>
         ${f.suite ? `<button class="btn secondary" data-act="suiteRemove">Remove from "${esc(f.suite)}"</button><button class="btn link" data-act="suiteDelete">Delete suite "${esc(f.suite)}"</button>` : ''}
+        <button class="btn secondary" data-act="bulkDataOpen" title="Give the selected test cases the same mobile number, PIN or amount">Set mobile / PIN / amount</button>
         <button class="btn link" data-act="selNone">Clear selection</button>
         <span class="spacer"></span><button class="btn secondary" data-act="catGenerate" title="Opens Generate scripts with these test cases chosen">Generate scripts (${sel.size})</button>
         ${(() => { const nr = d.cases.filter((x) => sel.has(x.key) && x.script && x.script.state === 'ready').length;
           return `<button class="btn secondary" data-act="catRun" ${nr ? '' : 'disabled'} title="${nr ? 'Opens Run tests with the ready scripts of these test cases chosen' : 'None of the selected test cases has a ready script yet: generate them first'}">Run ready ones (${nr})</button>`; })()}
-        <button class="btn" data-act="copilotPrompt" title="Copies a request for GitHub Copilot Chat (Agent mode) that writes these scripts with AI">Generate with AI (Copilot)</button></div></div>` : ''}
+        <button class="btn" data-act="copilotPrompt" title="Copies a request for GitHub Copilot Chat (Agent mode) that writes these scripts with AI">Generate with AI (Copilot)</button></div>
+        ${S.bulkData ? `<div data-css="margin-top:8px"><p class="muted small">Fill in what should change for the ${sel.size} selected test case(s). An empty box leaves that value as it is; tick "remove" to clear it.</p>${dataInputs({}, 'bd')}
+          <div class="row"><label class="small"><input type="checkbox" id="bdClear"> remove the values left empty</label><button class="btn" data-act="bulkDataSave" ${S.busy ? 'disabled' : ''}>Save for ${sel.size} test case(s)</button><button class="btn link" data-act="bulkDataClose">cancel</button></div></div>` : ''}</div>` : ''}
       ${S.copilotPrompt ? copilotCard() : ''}
       ${det ? caseDetailCard(det) : ''}
       <div class="card table-wrap"><table class="cases">
         <tr><th><input type="checkbox" data-act="selAll" aria-label="Select all shown" ${shown.length && shown.every((x) => sel.has(x.key)) ? 'checked' : ''}></th><th>ID</th><th>Test case</th><th>Priority</th><th>Automation</th></tr>
         ${shown.map((x) => `<tr><td><input type="checkbox" data-sel="${esc(x.key)}" ${sel.has(x.key) ? 'checked' : ''} aria-label="Select ${esc(x.key)}"></td>
           <td><button class="btn link" data-act="caseOpen" data-key="${esc(x.key)}" title="Show the test case">${esc(x.key)}</button></td>
-          <td><div>${esc(x.title.slice(0, 110))}</div><div class="muted small">${esc(x.module)}${x.subModule ? ` › ${esc(x.subModule)}` : ''}${x.suites.length ? ` · ${x.suites.map((s) => esc(s)).join(', ')}` : ''}${!x.hasExpected ? ' · <span class="warn-text">no expected result</span>' : ''}${x.missingInSource ? ' · <span class="warn-text" title="It was in an earlier import of this file but not in the latest one. Kept, never deleted.">not in latest file</span>' : ''}</div></td>
+          <td><div>${esc(x.title.slice(0, 110))}</div><div class="muted small">${esc(x.module)}${x.subModule ? ` › ${esc(x.subModule)}` : ''}${x.suites.length ? ` · ${x.suites.map((s) => esc(s)).join(', ')}` : ''}${!x.hasExpected ? ' · <span class="warn-text">no expected result</span>' : ''}${x.data ? ` · <span title="This test case has its own test data">${[x.data.mobile && 'mobile', x.data.pin && 'PIN', x.data.amount && 'amount'].filter(Boolean).join(', ')}</span>` : ''}${x.edited ? ' · <span title="Changed in the agent; your file is not changed">edited</span>' : ''}${x.missingInSource ? ' · <span class="warn-text" title="It was in an earlier import of this file but not in the latest one. Kept, never deleted.">not in latest file</span>' : ''}</div></td>
           <td class="small">${esc(x.priority)}</td>
           <td class="small">${autoCell(x)}</td></tr>`).join('')}
       </table>${!shown.length ? '<p class="muted">No test cases match. <button class="btn link" data-act="cfClear">Clear filters</button></p>' : ''}${list.length > shown.length ? `<p class="muted small">Showing 300 of ${list.length}. Use search or filters to narrow down.</p>` : ''}</div>
@@ -819,10 +848,42 @@
     return `<div class="card"><div class="row" data-css="justify-content:space-between"><h3 data-css="margin:0">${esc(c.key)}</h3><button class="btn link" data-act="caseClose">close</button></div>
       <p class="muted small">Exactly as in your file: ${esc(c.source.originalName)} › ${esc(c.source.sheet)} › row ${c.source.rows[0]}${c.source.rows[1] > c.source.rows[0] ? `–${c.source.rows[1]}` : ''}${c.history && c.history.length ? ` · changed ${c.history.length} time(s) since first import` : ''}</p>
       ${caseScriptLine(c)}
-      <table>${fields}${extra}</table>
+      ${c.edited ? `<div class="help small"><b>Edited in the agent</b> on ${esc(new Date(c.edited.at).toLocaleString())}. Re-importing the file keeps your version.${c.edited.fileChanged ? ' <span class="warn-text">The file has a newer version of this test case too</span> — your version is still used.' : ''} <button class="btn link" data-act="caseRevert" data-key="${esc(c.key)}">use the file's version again</button></div>` : ''}
+      ${caseDataForm(c)}
+      ${S.caseEditing === c.key ? caseEditForm(c) : `<div class="row"><h4 data-css="margin:8px 0">The test case</h4><span class="spacer"></span><button class="btn secondary" data-act="caseEditOpen" data-key="${esc(c.key)}" title="Change the steps, expected result or other fields of this test case">Edit</button></div>
+      <table>${fields}${extra}</table>`}
       ${c.existingAutomation ? `<p class="small"><b>Found in your existing automation:</b> ${c.existingAutomation.map((h) => `<code>${esc(h.file)}:${h.line}</code>`).join(' ')} <button class="btn link" data-act="openScript" data-which="existing" data-key="${esc(c.key)}">open ↗</button></p>` : ''}</div>`;
   }
-  async function loadCases() { try { S.cases = await call('casesList'); } catch (e) { toast(e.message, true); } render(); }
+  /** 0.10.26: the test case's own Mobile number / PIN / Amount. */
+  function dataInputs(d, prefix) {
+    return `<div class="row" data-css="gap:8px;flex-wrap:wrap">
+      <label class="small">Mobile number<br><input type="text" id="${prefix}Mobile" inputmode="tel" value="${esc(d.mobile_number || '')}" placeholder="e.g. 222123456" data-css="max-width:170px"></label>
+      <label class="small">PIN<br><input type="password" id="${prefix}Pin" value="${esc(d.pin || '')}" placeholder="e.g. 2468" autocomplete="off" data-css="max-width:120px"></label>
+      <label class="small">Amount <span class="muted">(only if the test needs one)</span><br><input type="text" id="${prefix}Amount" inputmode="decimal" value="${esc(d.amount || '')}" placeholder="e.g. 100" data-css="max-width:120px"></label>
+      <label class="small"><br><input type="checkbox" data-act="pinShow" data-for="${prefix}Pin"> show PIN</label></div>`;
+  }
+  function caseDataForm(c) {
+    const d = c.data || {};
+    return `<div class="card"><h4 data-css="margin:0 0 4px">Test data for this test case</h4>
+      <p class="muted small">Typed into the fields when the steps say "Enter mobile number", "Enter PIN" or "Enter amount". These win over the sheet's test data column and the test data for all test cases. The values go into the project's test data file, never into the code. After a change, generate the script again.</p>
+      ${dataInputs(d, 'cd')}
+      <div class="row"><button class="btn" data-act="caseDataSave" data-key="${esc(c.key)}" ${S.busy ? 'disabled' : ''}>Save test data</button>${c.dataUpdatedAt ? `<span class="muted small">saved ${esc(new Date(c.dataUpdatedAt).toLocaleString())}</span>` : ''}</div></div>`;
+  }
+  function caseEditForm(c) {
+    const big = { steps: 8, expected: 4, preconditions: 3, testData: 3, description: 3 };
+    const rows = (c.editable || []).map((k) => {
+      const dr = S.ceDraft || {}; const v = dr[k] !== undefined ? dr[k] : c.fields[k] || '';
+      const input = big[k] ? `<textarea id="ce-${k}" rows="${big[k]}" data-css="width:100%">${esc(v)}</textarea>` : `<input type="text" id="ce-${k}" value="${esc(v)}" data-css="width:100%">`;
+      return `<tr><td data-css="width:24%"><b>${esc(c.labels[k] || k)}</b>${k === 'steps' ? '<br><span class="muted small">one step per line</span>' : ''}</td><td>${input}</td></tr>`;
+    }).join('');
+    return `<div class="card"><h4 data-css="margin:0 0 4px">Edit the test case</h4>
+      <p class="muted small">Your file is not changed. The file's version is kept in the history${c.status === 'automated' || c.status === 'draft' ? ', and the script is marked "needs review" so you generate it again' : ''}.</p>
+      <table>${rows}</table>
+      <div class="row"><button class="btn" data-act="caseEditSave" data-key="${esc(c.key)}" ${S.busy ? 'disabled' : ''}>Save changes</button><button class="btn link" data-act="caseEditCancel">cancel</button></div></div>`;
+  }
+  const readData = (prefix) => ({ mobile_number: $(`#${prefix}Mobile`).value, pin: $(`#${prefix}Pin`).value, amount: $(`#${prefix}Amount`).value });
+
+  async function loadCases() { if (S.df && !Object.keys(S.df.edits).length && !S.df.del.size && !S.df.add.length) S.df = undefined; try { S.cases = await call('casesList'); } catch (e) { toast(e.message, true); } render(); }
 
   // ---------------------------------------------------------------- generate scripts (C22–C28)
   const CAT = { explicit: ['ok', 'Clear in the test case'], interpreted: ['warn', 'Interpreted — please check'], 'needs-confirmation': ['bad', 'Needs your answer'] };
@@ -1993,8 +2054,41 @@
       }); break;
       case 'impCancel': await call('importCancel'); S.imp = null; S.impClash = null; render(); break;
       // ---- test cases
-      case 'caseOpen': S.caseDetail = await call('caseDetail', { key: b.dataset.key }).catch((e) => { toast(e.message, true); return null; }); render(); window.scrollTo(0, 0); break;
-      case 'caseClose': S.caseDetail = null; render(); break;
+      case 'caseOpen': S.caseEditing = null; S.caseDetail = await call('caseDetail', { key: b.dataset.key }).catch((e) => { toast(e.message, true); return null; }); render(); window.scrollTo(0, 0); break;
+      case 'caseClose': S.caseDetail = null; S.caseEditing = null; render(); break;
+      case 'caseEditOpen': S.caseEditing = b.dataset.key; S.ceDraft = {}; render(); break;
+      case 'caseEditCancel': S.caseEditing = null; S.ceDraft = {}; render(); break;
+      case 'caseEditSave': { const key = b.dataset.key; const fields = {};
+        for (const k of S.caseDetail.editable || []) { const el = $(`#ce-${k}`); if (el) fields[k] = el.value; }
+        const r = await act(() => call('caseEdit', { key, fields }));
+        if (r) { S.caseDetail = r.detail; S.caseEditing = null; S.ceDraft = {}; S.cases = await call('casesList').catch(() => S.cases); toast(r.changed ? `Saved. ${key} now uses your version.` : 'Nothing was changed.'); render(); }
+        break; }
+      case 'caseRevert': { const r = await act(() => call('caseRevertEdit', { key: b.dataset.key }), "The file's version is used again.");
+        if (r) { S.caseDetail = r; S.caseEditing = null; S.cases = await call('casesList').catch(() => S.cases); render(); } break; }
+      case 'caseDataSave': { const key = b.dataset.key; const values = readData('cd');   // read before act() re-renders the form
+        const r = await act(() => call('caseSetData', { keys: [key], values }), `Test data saved for ${key}. Generate the script again to use it.`);
+        if (r) { S.caseDetail = await call('caseDetail', { key }).catch(() => S.caseDetail); S.cases = await call('casesList').catch(() => S.cases); render(); } break; }
+      case 'pinShow': { const el = $(`#${b.dataset.for}`); if (el) el.type = b.checked ? 'text' : 'password'; break; }
+      case 'dfShow': S.df.show = b.checked; render(); break;
+      case 'dfDel': { const k = b.dataset.key; if (S.df.del.has(k)) S.df.del.delete(k); else S.df.del.add(k); render(); break; }
+      case 'dfAdd': S.df.add.push({ key: '', value: '' }); render(); break;
+      case 'dfAddDel': S.df.add.splice(i, 1); render(); break;
+      case 'dfUndo': S.df.edits = {}; S.df.del = new Set(); S.df.add = []; render(); break;
+      case 'dfReload': await act(async () => { const r = await call('dataFilesGet', { file: S.df.file }); S.df = { ...r, edits: {}, del: new Set(), add: [], show: S.df.show }; }); break;
+      case 'dfSave': { const D = S.df; const set = {};
+        for (const [k, v] of Object.entries(D.edits)) { const e = D.entries.find((x) => x.key === k); if (e && e.value !== v && !D.del.has(k)) set[k] = v; }
+        for (const r of D.add) { const k = r.key.trim(); if (!k) continue; if (D.entries.some((e) => e.key === k)) { toast(`"${k}" is already in the file: change it in its row.`, true); return; } set[k] = r.value; }
+        const r = await act(() => call('dataFileSave', { file: D.file, set, remove: [...D.del] }));
+        if (r) { S.df = { ...r, edits: {}, del: new Set(), add: [], show: D.show }; toast(r.changed ? `Saved ${D.file}: ${[r.updated.length && `${r.updated.length} changed`, r.added.length && `${r.added.length} added`, r.removed.length && `${r.removed.length} removed`].filter(Boolean).join(', ')}.` : 'Nothing to save.'); render(); }
+        break; }
+      case 'bulkDataOpen': S.bulkData = true; render(); break;
+      case 'bulkDataClose': S.bulkData = false; render(); break;
+      case 'bulkDataSave': { const v = readData('bd'); const clear = $('#bdClear').checked;
+        for (const k of Object.keys(v)) { v[k] = v[k].trim(); if (!v[k] && !clear) delete v[k]; }
+        if (!Object.keys(v).length) { toast('Type a mobile number, PIN or amount first.', true); return; }
+        const n = S.sel.size;
+        const r = await act(() => call('caseSetData', { keys: [...S.sel], values: v }), `Test data saved for ${n} test case(s). Generate their scripts again to use it.`);
+        if (r) { S.bulkData = false; S.cases = await call('casesList').catch(() => S.cases); render(); } break; }
       case 'openScript': await call('openCaseScript', { key: b.dataset.key, which: b.dataset.which || 'generated' })
         .then((r) => toast(`Opened ${r.file} at line ${r.line}.`)).catch((e) => toast(e.message, true)); break;
       case 'autoTab': S.cf = { ...(S.cf || {}), auto: b.dataset.state || '' }; render(); break;
@@ -2055,10 +2149,20 @@
       S.gsq = S.gsq || {}; S.gsq[`${ev.target.dataset.gsearch}|${ev.target.dataset.target}`] = ev.target.value; S.refocus = ev.target.id; render(); return;
     }
     if (ev.target.id === 'runQ') { S.runQ = ev.target.value; S.refocus = 'runQ'; render(); return; }
+    if (ev.target.id && ev.target.id.startsWith('ce-')) { S.ceDraft = S.ceDraft || {}; S.ceDraft[ev.target.id.slice(3)] = ev.target.value; return; }
+    if (ev.target.id === 'dfQ') { S.dfQ = ev.target.value; S.refocus = 'dfQ'; render(); return; }
+    if (ev.target.dataset && ev.target.dataset.dfk !== undefined && S.df) { S.df.edits[ev.target.dataset.dfk] = ev.target.value; updateDfSave(); return; }
+    if (ev.target.dataset && ev.target.dataset.dfa && S.df) { const r = S.df.add[+ev.target.dataset.i]; if (r) r[ev.target.dataset.dfa] = ev.target.value; updateDfSave(); return; }
     if (ev.target.id === 'finderFilter') { S.finderFilter = ev.target.value; S.finderOpen = true; S.refocus = 'finderFilter'; render(); }
   });
   // the Run page's drafts list stays open across re-renders (toggle does not bubble: capture phase)
-  document.addEventListener('toggle', (ev) => { if (ev.target && ev.target.id === 'runDrafts') S.runDraftsOpen = ev.target.open; }, true);
+  document.addEventListener('toggle', (ev) => { if (ev.target && ev.target.id === 'runDrafts') S.runDraftsOpen = ev.target.open; if (ev.target && ev.target.id === 'dfCard') S.dfOpen = ev.target.open; }, true);
+  // typing in the test data file table does not re-render (the cursor stays); only the Save button follows
+  function updateDfSave() {
+    const D = S.df; const btn = document.querySelector('[data-act="dfSave"]'); if (!D || !btn) return;
+    const n = Object.keys(D.edits).filter((k) => { const e = D.entries.find((x) => x.key === k); return e && e.value !== D.edits[k]; }).length + D.del.size + D.add.filter((r) => r.key.trim()).length;
+    btn.disabled = !n || S.busy; btn.textContent = n ? `Save ${n} change(s)` : 'Save';
+  }
   document.addEventListener('change', async (ev) => {
     const t = ev.target;
     if (t.id === 'impSheet') await act(async () => { S.imp = await call('importConfigure', { sheetIndex: Number(t.value) }); });
@@ -2090,6 +2194,7 @@
     if (S.section === 'clients' && ev.target.closest('#view') && ev.target.id !== 'newClientName') markDirty();
   });
   document.addEventListener('change', async (ev) => {
+    if (ev.target.id === 'dfFile') { const file = ev.target.value; await act(async () => { const r = await call('dataFilesGet', { file }); S.df = { ...r, edits: {}, del: new Set(), add: [], show: S.df && S.df.show }; }); return; }
     if (ev.target.dataset && ev.target.dataset.td) { const r = (S.tdRows || [])[+ev.target.dataset.i]; if (r) r[ev.target.dataset.td] = ev.target.value; return; }
     if (ev.target.name === 'scrSrc') { S.scrSrc = ev.target.value; S.cap = null; S.capAi = null; render(); return; }
     if (ev.target.id === 'locQ') { S.locQ = ev.target.value; render(); const q = document.getElementById('locQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
@@ -2097,7 +2202,7 @@
       const chosenId = ev.target.value;   // read before any render(): render rebuilds this menu with the old choice
       S.switchingId = chosenId;
       if (S.dirty) toast('Unsaved changes for the previous client were discarded.', true);
-      S.lf = null; S.dirty = false; S.cases = null; S.gen = null; S.locs = null; S.style = null; S.runPlan = null; S.run = null; S.runs = null; S.runDetail = null; S.dash = null; S.runLog = []; S.runActive = null; S.runCommand = null; S.heal = null; S.imp = null; S.impResult = null; S.sel = new Set(); S.caseDetail = null; S.cf = {}; S.cloud = null; S.cloudCheck = null; S.cloudDevs = null; S.cloudDraft = {}; S.allEls = undefined;
+      S.lf = null; S.dirty = false; S.cases = null; S.gen = null; S.locs = null; S.style = null; S.runPlan = null; S.run = null; S.runs = null; S.runDetail = null; S.dash = null; S.runLog = []; S.runActive = null; S.runCommand = null; S.heal = null; S.imp = null; S.impResult = null; S.sel = new Set(); S.caseDetail = null; S.caseEditing = null; S.bulkData = false; S.df = undefined; S.dfQ = ''; S.cf = {}; S.cloud = null; S.cloudCheck = null; S.cloudDevs = null; S.cloudDraft = {}; S.allEls = undefined;
       S.switching = ev.target.selectedOptions[0] ? ev.target.selectedOptions[0].textContent : 'the client';
       render();
       try {

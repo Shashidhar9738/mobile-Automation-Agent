@@ -76,9 +76,9 @@ button.btn.secondary { background: var(--vscode-button-secondaryBackground); col
 button.btn.link { background: none; color: var(--vscode-textLink-foreground); padding: 2px 4px; }
 button:disabled { opacity: .5; cursor: default; }
 
-input[type=text], select { background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+input[type=text], input[type=password], select { background: var(--vscode-input-background); color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 4px; padding: 5px 8px; font: inherit; min-width: 0; }
-input[type=text] { width: 100%; }
+input[type=text], input[type=password] { width: 100%; }
 label.field { display: block; margin: 10px 0; }
 label.field > span { display: block; font-weight: 600; margin-bottom: 3px; }
 label.field > small { display: block; opacity: .75; margin-top: 3px; }

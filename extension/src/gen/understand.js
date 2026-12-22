@@ -128,11 +128,32 @@ function parseAction(text, data) {
 
 // words that describe a value instead of being one ("Enter amount in the field")
 const DESCRIPTIVE = /^(?:value|values|amount|name|number|details?|data|text|pin|password|passcode|otp|code|email|it|them|this|that|something|anything|valid|invalid|correct|wrong|required|registered|username|user)$/i;
+/** Field names that mean the test case's own Mobile number / PIN / Amount (exact, after dataKey). */
+const CASE_ALIASES = {
+  mobile_number: ['mobile_number', 'mobile', 'mobile_no', 'mobile_num', 'msisdn', 'phone', 'phone_number', 'phone_no', 'username', 'user_name', 'registered_mobile_number', 'your_mobile_number'],
+  pin: ['pin', 'mpin', 'm_pin', 'pin_code', 'pin_number', 'login_pin', 'your_pin', '4_digit_pin', 'passcode', 'password'],
+  amount: ['amount', 'amt', 'transfer_amount', 'transaction_amount', 'top_up_amount', 'topup_amount', 'recharge_amount', 'payment_amount', 'bill_amount'],
+};
+const CASE_LABEL = { mobile_number: 'mobile number', pin: 'PIN', amount: 'amount' };
+function caseValue(data, key, adjective) {
+  const own = data && data[CASE_DATA]; if (!own) return null;
+  if (adjective && !/^(valid|correct)$/i.test(adjective[1])) return null;
+  for (const [name, aliases] of Object.entries(CASE_ALIASES)) if (own[name] && aliases.includes(key)) return { name, value: own[name] };
+  return null;
+}
+const CASE_DATA = Symbol('caseData');
+
 function valueStep(target, rawValue, data, original, adjective) {
   const key = dataKey(target);
   const lit = quoted(rawValue) || (/^-?\d[\d.,]*$/.test(String(rawValue).trim()) ? String(rawValue).trim() : null);
   const secret = SECRET_WORDS.test(target) || SECRET_WORDS.test(original);
   const step = { action: 'type', target, kindHint: 'field', dataKey: key };
+  // 0.10.26: the test case's own Mobile number / PIN / Amount (typed on the Test cases page). Only for the same field
+  // (never "receiver mobile number"), and never for "invalid / wrong / new PIN", which are other values.
+  const own = caseValue(data, key, adjective);
+  if (own && (secret || lit === null)) {
+    return { ...step, dataKey: own.name, value: own.value, valueFrom: `this test case's ${CASE_LABEL[own.name]}`, category: CATEGORY.EXPLICIT, ...(secret ? { plainSecret: !/^env:/.test(own.value) } : {}) };
+  }
   if (lit !== null) {
     if (secret) return { ...step, value: null, valueFrom: 'confirm', category: CATEGORY.CONFIRM, question: `"${target}" looks secret, so it is never written into code. Give an environment variable name (e.g. env:ACME_QA_PIN).` };
     return { ...step, value: lit, valueFrom: 'step', category: CATEGORY.EXPLICIT };
@@ -252,6 +273,7 @@ function analyzeCase(tc, answers = {}, opts = {}) {
   for (const [k, v] of Object.entries(opts.clientData || {})) { const dk = dataKey(k); if (dk && v != null && String(v).trim()) shared[dk] = String(v).trim(); }
   const data = { ...shared };
   for (const [k, v] of Object.entries(own)) if (v != null || !(k in data)) data[k] = v;
+  if (tc.data && Object.keys(tc.data).length) data[CASE_DATA] = { ...tc.data };   // 0.10.26: wins over both
   const questions = [];
   const ask = (qid, kind, text, scope = 'case') => { if (!questions.some((q) => q.qid === qid)) questions.push({ qid, kind, text, scope }); };
 

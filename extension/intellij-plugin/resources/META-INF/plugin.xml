@@ -12,7 +12,7 @@
     <br/><br/>Needs <b>Node.js 18+</b> on the computer. GitHub Copilot Chat in IntelliJ can use the agent's tools; the
     in-panel AI steps need the VS Code version.
   ]]></description>
-  <change-notes><![CDATA[First Marketplace release (0.10.25). Turn manual test cases or a screen recording into Java + Appium + TestNG scripts in your project's framework style; every change is shown for review first. Run on a phone, an emulator, LambdaTest or BrowserStack: the cloud device name and OS are checked before a run, the LambdaTest tunnel starts by itself with a fresh name per run, and Android permission pop-ups are accepted. Steps such as "Press Enter" and "Tap Language, then tap English" are understood. Generated projects press Android's Allow when a permission dialog covers the app and wait longer for slow app starts.]]></change-notes>
+  <change-notes><![CDATA[0.10.26: every test case has its own Mobile number, PIN and Amount (set one case, or many at once); imported test cases can be edited in the agent and the edits survive a re-import; the Test cases page shows every value of the project's test data file in one place to edit. 0.10.25 (first Marketplace release): turn manual test cases or a screen recording into Java + Appium + TestNG scripts in your project's framework style, every change reviewed first; run on a phone, an emulator, LambdaTest or BrowserStack.]]></change-notes>
   <depends>com.intellij.modules.platform</depends>
 
   <extensions defaultExtensionNs="com.intellij">

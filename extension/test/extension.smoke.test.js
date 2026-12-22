@@ -189,6 +189,23 @@ test('import flow: pick file -> preview -> remap -> Copilot suggestion -> import
   r = await ask('caseDetail', { key: 'ACME_TOPUP_03' });
   assert.deepEqual(r.data.source.rows, [6, 8]);
   assert.equal(r.data.labels.expected, 'Expected result');
+  // 0.10.26: the case's own mobile number / amount, and editing an imported case, through the UI protocol
+  r = await ask('caseSetData', { keys: ['ACME_TOPUP_01', 'ACME_TOPUP_03'], values: { mobile_number: '0612345678', amount: '100' } });
+  assert.equal(r.data.changed, 2);
+  r = await ask('caseSetData', { keys: ['ACME_TOPUP_01'], values: { amount: 'lots' } });
+  assert.match(r.error, /must be a number/);
+  r = await ask('caseEdit', { key: 'ACME_TOPUP_03', fields: { expected: 'Top-up done' } });
+  assert.equal(r.data.changed, true);
+  assert.equal(r.data.detail.fields.expected, 'Top-up done');
+  assert.deepEqual(r.data.detail.data, { mobile_number: '0612345678', amount: '100' });
+  assert.ok(r.data.detail.editable.includes('steps'));
+  r = await ask('casesList');
+  const t3 = r.data.cases.find((c) => c.key === 'ACME_TOPUP_03');
+  assert.equal(t3.edited, true); assert.deepEqual(t3.data, { mobile: true, pin: false, amount: true });
+  r = await ask('caseRevertEdit', { key: 'ACME_TOPUP_03' });
+  assert.ok(!r.data.edited);
+  r = await ask('dataFilesGet', {});
+  assert.ok(r.data.noProject || Array.isArray(r.data.files));
   const st = (await ask('getState')).data;
   assert.equal(st.caseCount, 5);
 

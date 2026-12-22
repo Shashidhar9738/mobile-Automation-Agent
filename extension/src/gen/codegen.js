@@ -165,7 +165,7 @@ function generateScripts(o) {
   const JR = o.javaRoot || 'src/main/java';
   const db = o.repo || { elements: {} }; const links = o.links || {};
   const pages = new Map();         // pageClass -> { screen, elements: Map(constName -> {name, el|null}), methods: Map(sig -> code), cases:Set }
-  const testData = {}; const casesOut = []; const unresolved = []; const testClasses = new Map();
+  const testData = {}; const caseOwned = []; const casesOut = []; const unresolved = []; const testClasses = new Map();
   let needsLogin = false; let needsText = false; let needsRequired = false;
 
   const pageFor = (screen) => {
@@ -237,7 +237,7 @@ function generateScripts(o) {
           const key = `${caseId}.${s.dataKey}`;
           if (s.value === null || s.value === undefined) { reasons.push(`no value for "${s.target}"`); testData[key] = testData[key] || null; }
           else if (s.value === FILL_IN) { testData[key] = fillIn(`${s.target} (${caseId})`); required.push(key); }   // the person fills it in later
-          else testData[key] = s.value;
+          else { testData[key] = s.value; if (/^this test case's /.test(s.valueFrom || '')) caseOwned.push(key); }
           lines.push(`${v}.enter${r.method}(TestData.get(${javaStr(key)}));   // ${s.text}`); break;
         }
         case 'clear':
@@ -476,7 +476,7 @@ ${all}
   // fingerprints of the elements these tests use, so self-healing can recognise them later
   const fingerprints = {};
   for (const pg of pages.values()) for (const { name, el } of pg.elements.values()) if (el && el.fingerprint) fingerprints[name] = { ...el.fingerprint, repoKey: el.key };
-  return { files, testData, cases: casesOut, unresolved, fingerprints };
+  return { files, testData, caseOwned, cases: casesOut, unresolved, fingerprints };
 }
 
 /** A key whose value is a secret: it is written as env:NAME, never as the value. */
@@ -492,8 +492,10 @@ const OLD_NEEDED = /^\s*#\s*(\S+?)=\s*<- needed: answer the question in the agen
  * 0.10.15: a value nobody has given yet is written as a real, empty key (with a NEEDED comment) so it can be filled in
  * here; old commented-out "needed" lines are replaced by that one key (they were repeated by every generation).
  */
-function mergeTestData(existingText, entries) {
+function mergeTestData(existingText, entries, opts = {}) {
   const existing = {}; const conflicts = []; const added = [];
+  // 0.10.26: keys whose value a person typed on the test case itself (Mobile number / PIN / Amount) replace the file's value
+  const overwrite = new Set(opts.overwrite || []); const replaced = [];
   const oldNeeded = [];
   const kept = [];
   for (const line of String(existingText || '').split(/\r?\n/)) {
@@ -507,14 +509,24 @@ function mergeTestData(existingText, entries) {
   let out = kept.join('\n').replace(/\s*$/, '\n');
   for (const [k, v] of Object.entries(all)) {
     // a value the person filled in is never replaced
-    if (k in existing) { if (v !== null && !isFillIn(v) && existing[k] !== propVal(v)) conflicts.push({ key: k, kept: existing[k], new: v }); continue; }
+    if (k in existing) {
+      if (v !== null && !isFillIn(v) && existing[k] !== propVal(v)) {
+        if (overwrite.has(k)) {
+          const lit = propKey(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`^([ \\t]*${lit}[ \\t]*[=:]).*$`, 'm');
+          if (re.test(out)) { out = out.replace(re, (m0, a) => a + propVal(v)); existing[k] = propVal(v); replaced.push(k); continue; }
+        }
+        conflicts.push({ key: k, kept: existing[k], new: v });
+      }
+      continue;
+    }
     if (isFillIn(v)) out += `# FILL IN: ${v.slice(FILL_MARK.length).replace(/[\r\n]+/g, ' ')}\n${propKey(k)}=\n`;
     else if (v === null) out += `${neededComment(k)}\n${propKey(k)}=\n`;
     else out += `${propKey(k)}=${propVal(v)}\n`;
     existing[k] = v === null || isFillIn(v) ? '' : propVal(v);
     added.push(k);
   }
-  return { text: out, added, conflicts };
+  return { text: out, added, conflicts, replaced };
 }
 
 /**
