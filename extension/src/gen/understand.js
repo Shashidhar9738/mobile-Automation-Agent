@@ -26,9 +26,28 @@ function parseTestData(text) {
 }
 const dataKey = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
+// 0.10.27: a step done by someone else or on another phone ("Admin approves", "Payer clicks Approve", "Device 2: ...")
+const ACTOR = /^(?:\d+[.)]\s*)?(admin(?:istrator)?|back ?office|maker|checker|another (?:customer|user)|other (?:customer|user)|second (?:customer|user)|new customer|receiver|payer|payee|requester|referrer|chairperson|(?:approved )?member|device\s*\d+)\b\s*:?/i;
+const OTHER_PHONE = /\b(?:on|from|with) (?:device\s*[2-9]|another (?:device|phone)|second (?:device|phone))\b/i;
+// 0.10.27: verbs that can start the last part of a path ("Send money > enter amount")
+const VERB_START = /^(?:tap|click|press|hit|select|choose|touch|enter|type|input|fill|key in|open|verify|check|validate|observe|scroll|swipe|wait|go|navigate|leave|keep|set|search|confirm|submit|save|add|edit|update|delete|remove|upload|download|share|apply|allow|approve|reject|log ?in|log ?out|sign ?in|sign ?out|create|invite|join|withdraw|perform|repeat|try|enable|disable|turn|tick|untick|uncheck|change|view)\b/i;
+
 /** Split "Leave amount empty and tap Next" / "Enter PIN, then tap Confirm" into separate actions. */
 function splitCompound(step) {
-  return String(step).split(/\s*(?:,\s*then\s+|;\s*|\s+and then\s+|\s+then\s+|\s+and\s+(?=(?:tap|click|press|enter|type|select|choose|open|verify|check|scroll|swipe|wait|go|navigate|leave)\b))/i)
+  const raw = String(step);
+  if (ACTOR.test(raw) || OTHER_PHONE.test(raw)) return [raw.trim()];
+  // 0.10.27: "Settings > Change PIN" / "Send money > enter amount" = tap each screen on the path, then the last part
+  if (/\s>\s/.test(raw)) {
+    const segs = raw.replace(/^\s*(?:\d+[.)]\s*)?/, '').split(/\s+>\s+/).map((x) => x.trim().replace(/^(?:go to|navigate to|open)\s+/i, '')).filter(Boolean);
+    if (segs.length > 1) {
+      const last = segs.pop();
+      // "Change PIN" / "Delete my profile" are usually menu labels: an action the agent cannot read is tapped when it is short
+      const known = VERB_START.test(last) && splitCompound(last).every((p) => parseAction(p, {}).action !== 'unknown');
+      const label = !known && !/,|\band\b|\s\/\s/i.test(last) && last.replace(/[.!]+$/, '').split(/\s+/).length <= 4;
+      return [...segs.map((x) => `Tap ${x}`), ...(known || !label ? splitCompound(VERB_START.test(last) || !label ? last : `Tap ${last}`) : [`Tap ${last.replace(/[.!]+$/, '')}`])];
+    }
+  }
+  return raw.split(/\s*(?:,\s*then\s+|;\s*|\s+and then\s+|\s+then\s+|\s+and\s+(?=(?:tap|click|press|enter|type|select|choose|open|verify|check|scroll|swipe|wait|go|navigate|leave)\b))/i)
     .map((s) => s.trim()).filter(Boolean)
     // "Enter mobile number and PIN" = two fields: one typing step each (each field gets its own value and element)
     .flatMap((s) => {
@@ -50,12 +69,46 @@ function cleanTarget(t) {
 const quoted = (s) => { const m = /["“'‘]([^"”'’]+)["”'’]/.exec(s); return m ? m[1] : null; };
 
 /**
+ * 0.10.27: why a target is too vague to find one element on the screen (null = clear enough).
+ * The agent asks instead of guessing: a guessed target makes a script that taps the wrong thing or fails.
+ */
+const PRONOUN = /^(?:it|this|that|them|these|those|here|there|same|the same|above|below|one|all|everything|something|anything)$/i;
+const GENERIC = /^(?:button|btn|option|options|field|fields|link|links|icon|icons|item|items|element|elements|tab|tabs|menu|screen|page|record|entry|row|value|values|detail|details|data|info|information|it)$/i;
+const VAGUE_ADJ = /^(?:required|respective|appropriate|relevant|corresponding|desired|particular|necessary|mandatory|any|some|all|each|every|other|another|same|given|above|below|following|mentioned)\b/i;
+function vagueTarget(name) {
+  const n = String(name || '').trim();
+  if (!n) return 'it does not say which element';
+  if (PRONOUN.test(n)) return `"${n}" does not say which element`;
+  if (GENERIC.test(n)) return `"${n}" does not say which one: give its label as the app shows it`;
+  if (VAGUE_ADJ.test(n)) return `"${n}" does not name one element: give its label as the app shows it`;
+  if (/,|\s\/\s|[A-Za-z]\/[A-Za-z]|\band\s+(?:observe|verify|check|see|enter|type|select|confirm|download|share|open|search|tap|click|submit|save|re-?log ?in|log ?in|log ?out|sign ?in|try)\b/i.test(n)) return 'it holds several actions or choices in one step';
+  if (n.split(/\s+/).length > 6) return 'it is too long to be one button or label';
+  return null;
+}
+/** "Tap Login (top right) on the home screen" -> "Login": where an element is, is not part of its name. */
+const stripPlace = (t) => String(t || '').replace(/\s*\([^)]*\)/g, ' ').replace(/\s+(?:again|once more)\s*[.!]*$/i, '')
+  .replace(/\s+(?:(?:which|that)\s+is\s+)?(?:available|present|displayed|shown|located|given|visible)?\s*(?:on|in|at|from|under)\s+(?:the\s+)?(?:[\w&'-]+\s+){0,3}(?:screen|page|section|dashboard|popup|pop-up|dialog|bottom sheet|header|footer|toolbar)\s*[.!]*$/i, '')
+  .replace(/\s+/g, ' ').trim();
+const unclear = (s, why) => ({ action: 'unknown', text: s, unclear: why, category: CATEGORY.CONFIRM,
+  question: `This step is not clear enough to automate: "${s}" (${why}). Write exactly what to do, one action at a time, with the label shown in the app, e.g. "Tap Send money, then tap Confirm".` });
+
+/**
  * Understand one action sentence.
  * @returns {{action, target?, kindHint?, value?, valueFrom?, category, note?}}
  */
 function parseAction(text, data) {
-  const s = String(text).trim().replace(/^\d+[.)]\s*/, '');
+  let s = String(text).trim().replace(/^\d+[.)]\s*/, '');
   let m;
+  // 0.10.27: done by another person or on another phone: one test on one phone cannot do it, so say so plainly
+  if ((m = ACTOR.exec(s)) || OTHER_PHONE.test(s)) {
+    const who = m ? m[1] : 'another phone';
+    return { action: 'unknown', text: s, unclear: 'other-actor', category: CATEGORY.CONFIRM,
+      question: `"${s}" involves ${/phone|device/i.test(who) ? who.toLowerCase() : `another person (${who})`}. One test runs on one phone as one user, so it cannot do another person's or another phone's part. If this phone does it, write what to tap (e.g. "Tap Approve"). Otherwise answer "skip", automate the other part as its own test case, or mark this case as cannot be automated.` };
+  }
+  // 0.10.27: "User taps Login" / "Clicks on Reject" = "Tap Login" / "Click on Reject"
+  s = s.replace(/^(?:the\s+)?(?:user|customer|tester)\s+(?:should\s+|will\s+|can\s+|must\s+)?/i, '')
+    .replace(/^(taps|clicks|presses|selects|chooses|touches|enters|types|opens|navigates|scrolls|swipes|waits|verifies|checks|searches|observes|leaves)\b/i,
+      (v) => ({ touches: 'touch', presses: 'press', searches: 'search', verifies: 'verify' }[v.toLowerCase()] || v.slice(0, -1)));
   if (/^(launch|open|start|run|relaunch)\s+(the\s+)?(?:[\w&'-]+\s+){0,3}?(app|application)\b/i.test(s)) return { action: 'launch', category: CATEGORY.EXPLICIT, note: 'Done automatically before each test.' };
   if ((m = /^(?:log ?in|login|sign ?in)\b(.*)$/i.exec(s))) {
     return { action: 'login', category: CATEGORY.INTERPRETED, detail: m[1].trim(), note: 'Login is several actions (enter user, enter PIN/password, tap Log in). They are generated from the login screen.' };
@@ -89,7 +142,9 @@ function parseAction(text, data) {
     return { action: 'enterKey', category: CATEGORY.EXPLICIT };
   }
   if ((m = /^(?:tap|click|press|hit|select|choose|touch|open)\s+(?:on\s+)?(.+)$/i.exec(s))) {
-    const t = cleanTarget(m[1]);
+    const t = cleanTarget(stripPlace(m[1]));
+    const why = vagueTarget(t.name);
+    if (why) return unclear(s, why);
     return { action: 'tap', target: t.name, kindHint: t.kindHint, category: CATEGORY.EXPLICIT };
   }
   if ((m = /^(?:go|navigate|move)\s+(?:back|to the previous screen)$/i.exec(s)) || /^(?:press|tap)\s+(?:the\s+)?(?:device\s+)?back(\s+button)?$/i.test(s)) {
@@ -110,7 +165,23 @@ function parseAction(text, data) {
     return { action: 'swipe', value: finger, category: CATEGORY.EXPLICIT, note: `Scrolling ${dir} = the finger moves ${finger}.` };
   }
   if ((m = /^(?:wait)\s+(?:for|until)\s+(?:the\s+)?(.+?)(?:\s+(?:to\s+)?(?:appear|is displayed|is shown|is visible|loads?))?$/i.exec(s))) {
-    return { action: 'waitFor', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT };
+    const t = cleanTarget(stripPlace(m[1])).name;
+    const why = vagueTarget(t) || (t.split(/\s+/).length > 3 && /\b(?:with|without|having|after|before)\b/i.test(t) ? 'it describes a situation, not something shown on the screen' : null);
+    if (why) return unclear(s, why);
+    return { action: 'waitFor', target: t, category: CATEGORY.EXPLICIT };
+  }
+  // 0.10.27: "Check notifications and history" means LOOK at them; only a checkbox / switch / consent is ticked
+  if (/^check\s/i.test(s) && !/\b(?:check ?box|tick ?box|switch|toggle|radio|terms|t&c|conditions|consent|agree|accept|remember|keep me|i am|i have|policy|subscribe|newsletter|opt[ -]?in)\b/i.test(s)) {
+    const rest = s.replace(/^check\s+(that\s+)?/i, '').replace(/[.!]+$/, '');
+    const p = parseCheck(rest);
+    if (p.action !== 'verifyOutcome') return { ...p, fromStep: true };
+    // "Check the Full Name field" = that one element is there; "Check notifications and history" is too vague
+    const t = cleanTarget(stripPlace(rest)).name;
+    const why = vagueTarget(t) || (/\band\b/i.test(t) || t.split(/\s+/).length > 4 ? 'it names several things or no exact element' : null);
+    if (why) return { ...p, unclear: why, fromStep: true,
+      question: `This check is not clear enough to automate: "${s}" (${why}). Name the exact text or element the app shows, one per line.` };
+    return { action: 'verifyVisible', target: t, category: CATEGORY.INTERPRETED, expected: `${t} is displayed`, fromStep: true,
+      note: `"${s}" is read as: "${t}" is shown on the screen.` };
   }
   if ((m = /^(?:check|tick|enable|turn on)\s+(?:the\s+)?(.+?)(?:\s+checkbox|\s+switch|\s+toggle)?$/i.exec(s))) {
     return { action: 'check', target: cleanTarget(m[1]).name, value: 'on', category: CATEGORY.EXPLICIT };
@@ -215,10 +286,16 @@ function parseCheck(text) {
     return { action: 'verifyText', value: v, category: CATEGORY.EXPLICIT, expected: s };
   }
   if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are|should be|must be|gets?)\s+(?:displayed|shown|visible|present|seen)$/i.exec(s))) {
-    return { action: 'verifyVisible', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT, expected: s };
+    const t = cleanTarget(stripPlace(m[1])).name; const why = vagueTarget(t);
+    if (why) return { action: 'verifyOutcome', category: CATEGORY.CONFIRM, expected: s, unclear: why,
+      question: `This check is not clear enough to automate: "${s}" (${why}). Name the exact text or element the app shows, e.g. "Transaction successful" is displayed.` };
+    return { action: 'verifyVisible', target: t, category: CATEGORY.EXPLICIT, expected: s };
   }
   if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are|should be)\s+(?:not displayed|not shown|hidden|not visible|gone|dismissed|closed)$/i.exec(s))) {
-    return { action: 'verifyGone', target: cleanTarget(m[1]).name, category: CATEGORY.EXPLICIT, expected: s };
+    const t = cleanTarget(stripPlace(m[1])).name; const why = vagueTarget(t);
+    if (why) return { action: 'verifyOutcome', category: CATEGORY.CONFIRM, expected: s, unclear: why,
+      question: `This check is not clear enough to automate: "${s}" (${why}). Name the exact text or element that should be gone.` };
+    return { action: 'verifyGone', target: t, category: CATEGORY.EXPLICIT, expected: s };
   }
   if ((m = /^(?:the\s+)?(.+?)\s+(?:is|are)\s+(accepted|successful|completed|saved|updated)$/i.exec(s))) {
     return { action: 'verifyOutcome', target: cleanTarget(m[1]).name, category: CATEGORY.CONFIRM, expected: s,
