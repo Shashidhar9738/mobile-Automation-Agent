@@ -104,6 +104,9 @@ function sectionsTree() {
 
 let activePanel = null;
 /** A cloud phone opened from the Screen analyzer is closed with VS Code, so it stops using cloud minutes. */
-function deactivate() { const cs = activePanel && activePanel.cloudScreen; return cs ? cs.close('VS Code closed').catch(() => {}) : undefined; }
+function deactivate() {
+  try { if (activePanel && activePanel.stopKeptTunnels) activePanel.stopKeptTunnels(); } catch { /* closing anyway */ }   // 0.10.28
+  const cs = activePanel && activePanel.cloudScreen; return cs ? cs.close('VS Code closed').catch(() => {}) : undefined;
+}
 
 module.exports = { activate, deactivate };

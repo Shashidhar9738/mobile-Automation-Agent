@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const GENERATOR_VERSION = 7;
+const GENERATOR_VERSION = 8;
 /** The agent's runtime (self-healing) is shipped inside each project under lib-repo/, so no internet or setup is needed. */
 const { teamPom, TEAM } = require('./teamPom');
 const RUNTIME = { groupId: 'com.mobileagent', artifactId: 'mobile-agent-runtime', version: '0.1.0' };
@@ -100,6 +100,7 @@ function generateStandardFramework(o) {
       'healing.enabled=false',
       'app.noReset=false',
       '# method = a fresh app session for every test (default) · class = one session for all tests of a test class (faster; see BaseTest)',
+      '# run = one phone session for the whole run, the app reset (data cleared) before each test: fastest on cloud phones',
       'app.session=method',
       '# faster test start (Android): window animations off; appium.skipDeviceInit=true skips setting the device up for every test (the agent sets it per run when it is safe)',
       'appium.disableAnimations=true',
@@ -279,6 +280,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.openqa.selenium.MutableCapabilities;
 import org.openqa.selenium.SessionNotCreatedException;
+import org.openqa.selenium.TimeoutException;
+import org.openqa.selenium.support.ui.WebDriverWait;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -288,6 +291,9 @@ public final class DriverManager {
     private static final Logger LOG = LoggerFactory.getLogger(DriverManager.class);
     private static final ThreadLocal<AppiumDriver> DRIVER = new ThreadLocal<>();
     private static final ThreadLocal<Long> STARTED = new ThreadLocal<>();
+    private static final ThreadLocal<String> APP_PACKAGE = new ThreadLocal<>();
+    /** Set once a reset left the app stuck on its first screen: the rest of the run uses a new session per test. */
+    private static volatile boolean resetUnreliable;
 
     private DriverManager() {
     }
@@ -314,6 +320,18 @@ public final class DriverManager {
                 : new IOSDriver(url, withExtraCapabilities(iosOptions()));
             DRIVER.set(driver);
             STARTED.set(System.currentTimeMillis());
+            if (driver instanceof AndroidDriver) {
+                try {
+                    Object fromCaps = driver.getCapabilities().getCapability("appPackage");
+                    String pkg = fromCaps != null ? String.valueOf(fromCaps) : ((AndroidDriver) driver).getCurrentPackage();
+                    // a permission dialog in front is not the app
+                    if (pkg != null && !pkg.contains("permissioncontroller") && !pkg.contains("packageinstaller")) {
+                        APP_PACKAGE.set(pkg);
+                    }
+                } catch (RuntimeException e) {
+                    LOG.debug("App package not known yet ({}); asked again when the app is reset", e.getMessage());
+                }
+            }
             return driver;
         } catch (SessionNotCreatedException e) {
             throw new IllegalStateException("Appium could not start the app. Check that Appium is running at " + url
@@ -334,6 +352,81 @@ public final class DriverManager {
         return left > normal.toMillis() ? Duration.ofMillis(left) : normal;
     }
 
+    /**
+     * app.session=run (framework v8): the next test gets the app as if it was just installed, on the SAME phone session -
+     * a few seconds instead of a new cloud session (often 20-30 s). Android: clear the app's data, grant its permissions
+     * again, start it. iOS (no data clear), or when anything goes wrong: a new session, exactly like app.session=method.
+     */
+    public static void resetApp() {
+        AppiumDriver driver = DRIVER.get();
+        if (driver == null) {
+            start();
+            return;
+        }
+        if (!(driver instanceof AndroidDriver) || resetUnreliable) {
+            quit();
+            start();
+            return;
+        }
+        try {
+            AndroidDriver android = (AndroidDriver) driver;
+            String pkg = APP_PACKAGE.get();
+            if (pkg == null || pkg.isEmpty()) {
+                pkg = android.getCurrentPackage();
+            }
+            if (pkg == null || pkg.isEmpty() || pkg.contains("permissioncontroller") || pkg.contains("packageinstaller")) {
+                throw new IllegalStateException("the app's package is not known");
+            }
+            Map<String, Object> app = new LinkedHashMap<>();
+            app.put("appId", pkg);
+            android.executeScript("mobile: terminateApp", app);
+            android.executeScript("mobile: clearApp", app);
+            try {
+                Map<String, Object> grant = new LinkedHashMap<>();
+                grant.put("permissions", "all");
+                grant.put("appPackage", pkg);
+                grant.put("action", "grant");
+                android.executeScript("mobile: changePermissions", grant);
+            } catch (RuntimeException e) {
+                LOG.debug("Permissions not granted again ({}); the framework presses Android's Allow when the app asks", e.getMessage());
+            }
+            android.executeScript("mobile: activateApp", app);
+            STARTED.set(System.currentTimeMillis());
+            if (!showsSomethingToUse(android, Config.getInt("app.resetCheckSeconds", 30))) {
+                // some apps (device binding, integrity checks) never get past their splash screen after a data clear
+                resetUnreliable = true;
+                throw new IllegalStateException("the app stayed on its first screen after the reset; this run uses a new session per test from now on");
+            }
+            LOG.info("App {} reset on the same phone session (app.session=run)", pkg);
+        } catch (RuntimeException e) {
+            LOG.warn("Could not reset the app on the same session ({}); starting a new session", e.getMessage());
+            try {
+                quit();
+            } catch (RuntimeException gone) {
+                LOG.debug("The old session is gone already ({})", gone.getMessage());
+            }
+            start();
+        }
+    }
+
+    /** True once the app shows anything a person could read or press (a splash screen shows neither). */
+    private static boolean showsSomethingToUse(AppiumDriver driver, int seconds) {
+        String q = String.valueOf('"');
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(seconds), Duration.ofSeconds(1)).until(d -> {
+                try {
+                    String src = d.getPageSource();
+                    return src.contains("clickable=" + q + "true") || src.replace("text=" + q + q, "").contains("text=" + q);
+                } catch (RuntimeException e) {
+                    LOG.debug("Screen not readable yet ({})", e.getMessage());
+                    return false;
+                }
+            });
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
     public static void quit() {
         AppiumDriver driver = DRIVER.get();
         if (driver == null) {
@@ -344,6 +437,7 @@ public final class DriverManager {
         } finally {
             DRIVER.remove();
             STARTED.remove();
+            APP_PACKAGE.remove();
         }
     }
 
@@ -1248,6 +1342,7 @@ import org.testng.annotations.BeforeTest;
  * &#64;BeforeTest    once per &lt;test&gt; block     logs which module of the suite XML starts
  * &#64;BeforeClass   once per test class       app.session=class: starts the app for the whole class
  * &#64;BeforeMethod  before every test         app.session=method (default): starts the app (a fresh session)
+ *                                          app.session=run: resets the app on the same phone session (fast)
  *     ... the test runs ...
  * &#64;AfterMethod   after every test          on failure: screenshot + page source (Evidence); then closes the app
  *                                          (app.session=class: only after a failure, so the next test starts clean)
@@ -1270,11 +1365,20 @@ public abstract class BaseTest {
         return "class".equalsIgnoreCase(Config.get("app.session", "method").trim());
     }
 
+    /**
+     * "run" (framework v8): one phone session for the whole run; before every test after the first the app is reset
+     * (data cleared, started again) on that same session - every test still starts like a fresh install, without
+     * waiting for a new cloud phone each time.
+     */
+    protected static boolean sessionPerRun() {
+        return "run".equalsIgnoreCase(Config.get("app.session", "method").trim());
+    }
+
     @BeforeSuite(alwaysRun = true)
     public void beforeSuite(ITestContext context) {
         LoggerFactory.getLogger(BaseTest.class).info("Run '{}' on env={} platform={} appium={} - one app session per {}",
             context.getSuite().getName(), Config.get("env"), Platform.current(), Config.get("appium.url", "http://127.0.0.1:4723"),
-            sessionPerClass() ? "test class" : "test");
+            sessionPerRun() ? "run (the app is reset before each test)" : sessionPerClass() ? "test class" : "test");
     }
 
     @BeforeTest(alwaysRun = true)
@@ -1293,7 +1397,13 @@ public abstract class BaseTest {
     @BeforeMethod(alwaysRun = true)
     public void startApp(Method method) {
         log.info("Test {} starts", method.getName());
-        if (!sessionPerClass() || !DriverManager.isRunning()) {
+        if (sessionPerRun()) {
+            if (DriverManager.isRunning()) {
+                DriverManager.resetApp();
+            } else {
+                DriverManager.start();
+            }
+        } else if (!sessionPerClass() || !DriverManager.isRunning()) {
             DriverManager.start();
         }
     }
@@ -1306,7 +1416,8 @@ public abstract class BaseTest {
                 Evidence.captureFailure(result.getMethod().getMethodName());
             }
         } finally {
-            if (!sessionPerClass() || failed) {
+            // app.session=run keeps the phone, also after a failure: the next test resets the app first
+            if (!sessionPerRun() && (!sessionPerClass() || failed)) {
                 DriverManager.quit();
             }
             log.info("Test {} {}", result.getMethod().getMethodName(), statusText(result.getStatus()));
@@ -1495,4 +1606,40 @@ function restoreMissingFramework(root, result) {
   return written;
 }
 
-module.exports = { isFrameworkFile, restoreMissingFramework, classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };
+/**
+ * 0.10.28: bring an agent-made project's framework Java files (core, config, locators, utilities...) to this generator
+ * version. Only files the agent wrote earlier AND nobody changed since (hash in .mobile-agent/generated.json) are
+ * replaced; a changed file is kept and listed. No new files, no settings, test data, pom or scripts are touched.
+ * Returns { from, to, updated, kept } (updated = [] when nothing was outdated).
+ */
+function upgradeFramework(root, result) {
+  const crypto = require('crypto'); const sha = (t) => crypto.createHash('sha1').update(t).digest('hex');
+  const markerPath = path.join(root, '.mobile-agent', 'framework.json');
+  const mpath = path.join(root, '.mobile-agent', 'generated.json');
+  let marker; try { marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')); } catch { return { from: null, to: GENERATOR_VERSION, updated: [], kept: [] }; }
+  const from = Number(marker.generatorVersion) || 0;
+  if (from >= GENERATOR_VERSION) return { from, to: GENERATOR_VERSION, updated: [], kept: [] };
+  let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(mpath, 'utf8')); } catch { /* none */ }
+  const updated = []; const kept = [];
+  for (const f of result.files) {
+    if (!isFrameworkFile(f.path) || !/\.java$/.test(f.path) || !manifest[f.path]) continue;
+    const file = path.join(root, ...f.path.split('/'));
+    let cur; try { cur = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (cur === f.content) continue;
+    if (sha(cur) !== manifest[f.path]) { kept.push(f.path); continue; }
+    fs.writeFileSync(file, f.content);
+    manifest[f.path] = sha(f.content);
+    updated.push(f.path);
+  }
+  fs.writeFileSync(mpath, JSON.stringify(manifest, null, 1));
+  marker.generatorVersion = GENERATOR_VERSION; marker.upgradedAt = new Date().toISOString();
+  fs.writeFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
+  return { from, to: GENERATOR_VERSION, updated, kept };
+}
+
+/** The generator version an agent-made project was written with (null: not agent-made). */
+function frameworkVersionOf(root) {
+  try { return Number(JSON.parse(fs.readFileSync(path.join(root, '.mobile-agent', 'framework.json'), 'utf8')).generatorVersion) || 0; } catch { return null; }
+}
+
+module.exports = { isFrameworkFile, restoreMissingFramework, upgradeFramework, frameworkVersionOf, classSegment, RUNTIME, installRuntime, generateStandardFramework, writeFramework, packageSegment, testDataJava, VERSIONS, GENERATOR_VERSION, baseTestJava, agentRulesMd, LIFECYCLE_MD, runDraftsJava, RUN_DRAFTS_SERVICE };

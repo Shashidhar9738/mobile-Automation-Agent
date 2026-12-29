@@ -76,7 +76,8 @@ async function start(section) {
   const bus = {
     broadcast: (m) => { for (const res of clients.values()) send(res, m); },
     ask: (q) => new Promise((resolve) => {
-      const id = `q${++qseq}`; const m = { type: '__sa', ...q, kind: q.kind, id };
+      // 0.10.28: unique across restarts, so a page left open from an earlier start can never answer a new question
+      const id = `q${process.pid.toString(36)}-${Date.now().toString(36)}-${++qseq}`; const m = { type: '__sa', ...q, kind: q.kind, id };
       pending.set(id, { m, resolve }); bus.broadcast(m);
     }),
   };
@@ -195,7 +196,10 @@ async function start(section) {
   port = server.address().port;
   const info = { port, token, pid: process.pid, started: new Date().toISOString() };
   fs.writeFileSync(INFO, JSON.stringify(info));
-  const cleanup = () => { try { const cur = readInfo(); if (cur && cur.pid === process.pid) fs.unlinkSync(INFO); } catch { /* gone */ } };
+  const cleanup = () => {
+    try { if (panel && panel.stopKeptTunnels) panel.stopKeptTunnels(); } catch { /* closing anyway */ }   // 0.10.28: kept LambdaTest tunnel
+    try { const cur = readInfo(); if (cur && cur.pid === process.pid) fs.unlinkSync(INFO); } catch { /* gone */ }
+  };
   process.on('exit', cleanup);
   process.on('SIGINT', () => process.exit(0)); process.on('SIGTERM', () => process.exit(0));
 

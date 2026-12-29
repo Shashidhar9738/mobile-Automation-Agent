@@ -6,6 +6,7 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
+const net = require('net');
 const crypto = require('crypto');
 const { ClientStore, defaultHome } = require('./core/clientStore');
 const { scanFramework, ROLE_INFO } = require('./core/frameworkScanner');
@@ -29,7 +30,21 @@ const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
 const SPEED = require('./env/deviceSpeed');
 const REC = require('./gen/recorder');
-const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE, restoreMissingFramework } = require('./generator/standardFramework');
+const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE, restoreMissingFramework, upgradeFramework, frameworkVersionOf, GENERATOR_VERSION } = require('./generator/standardFramework');
+
+/** 0.10.28: true when the project's config leaves app.session at its default ("method" or not set). */
+function sessionSettingIsDefault(root, envName) {
+  const dir = path.join(root, 'src', 'test', 'resources', 'config');
+  let files = []; try { files = fs.readdirSync(dir).filter((f) => /\.properties$/.test(f)); } catch { return true; }
+  const env = String(envName || '').trim();
+  if (env) files = files.filter((f) => f === `${env}.properties` || !/^(dev|qa|uat|sit|staging|prod|preprod|test)\.properties$/i.test(f));
+  for (const f of files) {
+    let t = ''; try { t = fs.readFileSync(path.join(dir, f), 'utf8'); } catch { continue; }
+    const m = /^\s*app\.session\s*[=:]\s*(\S*)/m.exec(t);
+    if (m && m[1] && !/^method$/i.test(m[1])) return false;
+  }
+  return true;
+}
 const { cloneFramework, copyFrameworkAsIs, writeClone, inheritStyle, addHealing } = require('./generator/frameworkClone');
 const U = require('./gen/understand');
 const AI = require('./gen/aiUnderstand');
@@ -1055,6 +1070,77 @@ Panel.prototype.restoreFramework = async function restoreFramework(root, clientI
 };
 
 /**
+ * 0.10.28: the agent's LambdaTest tunnel is kept open between runs (starting one takes 10-30 s and LambdaTest keeps a
+ * stopped tunnel's name taken for minutes). It closes after KEEP_TUNNEL_MS without a run, and when the agent closes.
+ */
+const KEEP_TUNNEL_MS = 20 * 60000;
+Panel.prototype.keptTunnel = function keptTunnel(clientId, user) {
+  const k = (this.tunnels || {})[clientId];
+  if (!k) return null;
+  if (k.child.exitCode !== null || k.child.killed || k.user !== user) { this.keepTunnel(clientId, null, { kill: true }); return null; }
+  return k;
+};
+/** 0.10.28: can this computer open a TCP connection to host:port within ms? (the tunnel only reaches what this computer reaches) */
+function reachable(hostPort, ms = 3000) {
+  const i = hostPort.lastIndexOf(':');
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: hostPort.slice(0, i), port: Number(hostPort.slice(i + 1)) });
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(ms, () => done(false)); sock.once('connect', () => done(true)); sock.once('error', () => done(false));
+  });
+}
+/** Servers the app on the cloud phone used through the tunnel in earlier runs (from LT.exe's log), kept per client. */
+function learnTunnelServers(clientDir, log) {
+  const file = path.join(clientDir, 'tunnel-servers.json');
+  let known = []; try { known = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first time */ }
+  const seen = new Set(known);
+  for (const m of String(log || '').matchAll(/request from host ([\w.-]+:\d+)/g)) seen.add(m[1]);
+  if (seen.size !== known.length) fs.writeFileSync(file, JSON.stringify([...seen].slice(-20), null, 2));
+}
+function tunnelServers(clientDir) { try { return JSON.parse(fs.readFileSync(path.join(clientDir, 'tunnel-servers.json'), 'utf8')); } catch { return []; } }
+
+Panel.prototype.keepTunnel = function keepTunnel(clientId, entry, { kill = false } = {}) {
+  this.tunnels = this.tunnels || {};
+  const old = this.tunnels[clientId];
+  if (old && old.timer) clearTimeout(old.timer);
+  if (!entry) {
+    if (old && kill) try { old.child.kill(); } catch { /* gone */ }
+    if (kill || !old) delete this.tunnels[clientId]; else old.timer = null;
+    return;
+  }
+  entry.timer = setTimeout(() => this.keepTunnel(clientId, null, { kill: true }), KEEP_TUNNEL_MS);
+  if (entry.timer.unref) entry.timer.unref();
+  this.tunnels[clientId] = entry;
+};
+Panel.prototype.stopKeptTunnels = function stopKeptTunnels() {
+  for (const id of Object.keys(this.tunnels || {})) this.keepTunnel(id, null, { kill: true });
+};
+
+/**
+ * 0.10.28: an agent-made project written by an older framework version gets the newer framework Java files - only files
+ * nobody changed since the agent wrote them; asks first (once per client per session). Returns the upgrade result or null.
+ */
+Panel.prototype.offerFrameworkUpgrade = async function offerFrameworkUpgrade(root, clientId, { ask = true } = {}) {
+  const v = frameworkVersionOf(root);
+  if (v === null || v >= GENERATOR_VERSION) return null;
+  this.fwUpgradeAsked = this.fwUpgradeAsked || new Set();
+  if (ask && this.fwUpgradeAsked.has(clientId)) return null;
+  this.fwUpgradeAsked.add(clientId);
+  const c = this.store.get(clientId || this.activeId()) || {};
+  if (ask) {
+    const ok = await vscode.window.showInformationMessage(`${c.name || 'This client'}'s project uses framework v${v}; v${GENERATOR_VERSION} is available. Update it?`,
+      { modal: true, detail: 'Faster runs: one phone session for the whole run, the app reset before each test instead of a new cloud phone per test. Only framework files nobody changed are replaced; your settings, test data and scripts stay as they are.' }, 'Update');
+    if (ok !== 'Update') return null;
+  }
+  let java = 17;
+  try { const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() }); java = Number((/Java (\d+)/.exec((d.checks.find((x) => x.key === 'java') || {}).found || '') || [])[1]) || 17; } catch { /* default */ }
+  const app = ((c.projects || [])[0] || {}).apps ? (c.projects[0].apps[0] || {}) : {};
+  const r = upgradeFramework(root, generateStandardFramework({ clientName: c.name, clientId: c.id, javaVersion: java, app, environments: c.environments }));
+  this.post({ type: 'notice', text: `Framework updated to v${r.to}: ${r.updated.length} file(s) replaced${r.kept.length ? `; ${r.kept.length} file(s) you changed were kept (${r.kept.map((x) => x.split('/').pop()).join(', ')})` : ''}.` });
+  return r;
+};
+
+/**
  * 0.10.20 (D91): the client's login for generated tests - answered on the Generate page, else taken from the client's
  * test data ("mobile number" + "PIN" as env:NAME). null when neither is there.
  */
@@ -1294,6 +1380,13 @@ Object.assign(Panel.prototype.handlers, {
         if (a.cases[key]) delete a.cases[key][qid];
       } else {
         (a.cases[key] = a.cases[key] || {})[qid] = v;
+        // 0.10.28: the same unclear step in other test cases of this client gets this answer too (each can still be answered on its own)
+        if (/^(?:step:|check:step)/.test(qid || '')) {
+          try {
+            const before = this.analyse(ctx, key); const item = before.steps.find((x) => `step:${x.id}` === qid || `check:step${x.id}` === qid);
+            if (item && item.text) (a.client.steps = a.client.steps || {})[U.normStep(item.text)] = v;
+          } catch { /* only this case then */ }
+        }
       }
     }
     ctx.saveAnswers(a);
@@ -1577,7 +1670,10 @@ Object.assign(Panel.prototype.handlers, {
       try {
         const td = CG.syncTestDataKeys(fw.path, { defaults: this.loginDefaults(ctx.id) }); const lines = fs.readFileSync(td.file, 'utf8').split(/\r?\n/);
         const empty = lines.map((l, i) => ({ m: /^\s*([^#!\s][^=:]*?)\s*[=:]\s*$/.exec(l), line: i + 1 })).filter((x) => x.m).map((x) => ({ key: x.m[1], line: x.line }));
-        testData = { file: path.relative(fw.path, td.file).replace(/\\/g, '/'), empty, added: td.added };
+        // 0.10.28: env:NAME values whose environment variable is not set here: the test would stop at that value mid-run
+        const missingEnv = lines.map((l, i) => ({ m: /^\s*([^#!\s][^=:]*?)\s*[=:]\s*env:([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(l), line: i + 1 }))
+          .filter((x) => x.m && !process.env[x.m[2]]).map((x) => ({ key: x.m[1], env: x.m[2], line: x.line }));
+        testData = { file: path.relative(fw.path, td.file).replace(/\\/g, '/'), empty, missingEnv, added: td.added };
       } catch { /* not readable */ }
     }
     return { framework: fw.path, generated, draftsRunnable, testData, suites: opts.suites, projectTests, suiteProp: opts.suiteProp, props: opts.props, settings, devices, appium,
@@ -1677,7 +1773,9 @@ Object.assign(Panel.prototype.handlers, {
     const tInfo = cloud && ctx.client.cloud.provider === 'lambdatest' ? LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id }) : null;
     // 0.10.25: LambdaTest keeps a stopped tunnel's name taken for minutes ("already running"): the agent's own
     // projects get a fresh name per run (a team framework's name is the team's and stays)
-    if (tInfo && tInfo.kind === 'agent') tInfo.name = `${tInfo.name}-${Date.now().toString(36).slice(-6)}`;
+    // 0.10.28: the agent's tunnel of the previous run is still open (kept for KEEP_TUNNEL_MS): this run uses it, no new start
+    const keptTunnel = tInfo && tInfo.kind === 'agent' ? this.keptTunnel(ctx.id, (ctx.client.cloud || {}).username) : null;
+    if (tInfo && tInfo.kind === 'agent') tInfo.name = keptTunnel ? keptTunnel.name : `${tInfo.name}-${Date.now().toString(36).slice(-6)}`;
     const tOn = LTTUNNEL.wanted(tInfo, (props || {})['mobile.lambdaTest.tunnel']);
     if (tOn && tInfo.kind === 'agent') Object.assign(allProps, { 'capability.lt:options.tunnel': 'true', 'capability.lt:options.tunnelName': tInfo.name });
     if (!tInfo || tInfo.kind !== 'team') delete allProps['mobile.lambdaTest.tunnel'];   // a team framework reads it (-Dmobile.lambdaTest.tunnel=false); others don't know it
@@ -1688,6 +1786,12 @@ Object.assign(Panel.prototype.handlers, {
       // agent-made project: Appium's helper is already on the device, so each test session skips setting the device up again
       if (this.lastTune && this.lastTune.skipDeviceInit && profile.source === 'generated' && !('appium.skipDeviceInit' in allProps)) allProps['appium.skipDeviceInit'] = 'true';
     }
+    // 0.10.28: an agent-made project on an older framework is offered the newer one (only files nobody changed)
+    if (profile.source === 'generated') await this.offerFrameworkUpgrade(fw.path, ctx.id);
+    // 0.10.28: framework v8 keeps ONE phone session for the whole run and resets the app (data cleared) before each
+    // test, instead of a new cloud phone per test (20-30 s each). A person's own app.session in config or the run wins.
+    if (profile.source === 'generated' && !String(allProps['app.session'] || '').trim() && (frameworkVersionOf(fw.path) || 0) >= 8
+      && sessionSettingIsDefault(fw.path, allProps.env)) allProps['app.session'] = 'run';
     const args = RUN.buildArgs({ suiteFile: mode === 'cases' || mode === 'tests' ? null : runSuiteFile, suiteProp: opts.suiteProp, tests, props: allProps });
     if (!retryOf) this.store.writeJson(ctx.id, 'run-settings.json', { mode, suiteFile, modules: chosenModules, caseKeys, tests: mode === 'tests' ? tests : undefined, props, target: target === 'cloud' ? 'cloud' : 'local' });
     const d = this.lastDoctor || (this.lastDoctor = await doctor.diagnose({ toolsDir: this.toolsDir() }));
@@ -1705,13 +1809,25 @@ Object.assign(Panel.prototype.handlers, {
     rs.save(run);
     const started = Date.now(); const key = `${ctx.id}/${id}`;
     const clientId = ctx.id;
-    let finished; let tunnel = null;
+    let finished; let tunnel = null; let tunnelLogFrom = 0;   // a kept tunnel's log also holds earlier runs: read from here
     try {
       // D61 / D71: LambdaTest tunnel. Team framework that starts one itself: the agent starts the project's LT.exe
       // first with the team's tunnel name. Agent-created project: the agent starts LT.exe and the run asks for it.
       if (tOn) {
+        // 0.10.28: the app's servers seen in earlier runs must be reachable from here, or every test fails on the splash
+        const down = [];
+        for (const h of tunnelServers(ctx.dir)) if (!(await reachable(h))) down.push(h);
+        if (down.length) {
+          const go = await vscode.window.showWarningMessage(`This computer cannot reach ${down.join(', ')} - the app on the cloud phone used it in earlier runs, through the tunnel. Is the VPN connected?`, { modal: true, detail: 'Without it the app usually stays on its first screen and every test fails. Connect the VPN, then press Run anyway (or Cancel).' }, 'Run anyway');
+          if (go !== 'Run anyway') throw new Error(`${down.join(', ')} is not reachable from this computer (VPN off?). Nothing was run.`);
+        }
         const t = tInfo;
-        {
+        if (keptTunnel) {
+          this.keepTunnel(ctx.id, null);   // in use: no idle stop while this run goes
+          tunnel = keptTunnel.child;
+          run.tunnel = { name: t.name, kind: t.kind, reused: true, log: keptTunnel.log }; rs.save(run);
+          try { tunnelLogFrom = fs.statSync(keptTunnel.log).size; } catch { /* no log */ }
+        } else {
           const bad = LTTUNNEL.problem(t); if (bad) throw new Error(bad);
           this.post({ type: 'notice', text: `Starting the LambdaTest tunnel "${t.name}"…` });
           tunnel = await LTTUNNEL.startTunnel({ exe: t.exe, name: t.name, user: ctx.client.cloud.username, key: cloud.env.LT_ACCESS_KEY, logFile: path.join(dir, 'tunnel.log') });
@@ -1719,8 +1835,18 @@ Object.assign(Panel.prototype.handlers, {
           run.tunnel = { name: t.name, kind: t.kind, log: path.join(dir, 'tunnel.log') }; rs.save(run);
         }
       }
-      finished = runManager.start(key, { mvn: d.paths.maven, cwd: prep.cwd, args, env, logFile: path.join(dir, 'maven.log'), redact: cloud ? cloud.redact : [],
+      // 0.10.28: Maven offline first - it skips checking the internet for every library (about 10 s per run); a project
+      // that still misses a library (first run, new dependency) runs again online straight away, before any test ran
+      const mvnRun = (a) => runManager.start(key, { mvn: d.paths.maven, cwd: prep.cwd, args: a, env, logFile: path.join(dir, 'maven.log'), redact: cloud ? cloud.redact : [],
         onLines: (lines) => this.post({ type: 'runLog', clientId, id, lines: lines.slice(-200) }) });
+      finished = (async () => {
+        const first = await mvnRun(['-o', ...args]);
+        if (first.cancelled || first.code === 0) return first;
+        let out = ''; try { out = fs.readFileSync(path.join(dir, 'maven.log'), 'utf8'); } catch { /* none */ }
+        if (!RUN.offlineMissing(out)) return first;
+        this.post({ type: 'notice', text: 'Downloading what the project needs (first run after a change), then running…' });
+        return mvnRun(args);
+      })();
       // 0.10.5: a cloud run is watched live on the provider's dashboard (video, steps), opened in the browser
       if (cloud) { const url = CLOUD.provider(ctx.client.cloud.provider).dashboard; if (url) { run.watchUrl = url; rs.save(run); vscode.env.openExternal(vscode.Uri.parse(url)); } }
     } catch (e) {
@@ -1732,7 +1858,9 @@ Object.assign(Panel.prototype.handlers, {
       throw new Error(`The run could not start: ${e.message}`);
     }
     finished.then(({ code, cancelled }) => {
-      if (tunnel) try { tunnel.kill(); } catch { /* gone */ }
+      // 0.10.28: the agent's own tunnel stays open for the next run (closed after KEEP_TUNNEL_MS without a run)
+      if (tunnel && tInfo && tInfo.kind === 'agent' && tunnel.exitCode === null) this.keepTunnel(clientId, { child: tunnel, name: tInfo.name, user: (ctx.client.cloud || {}).username, log: run.tunnel && run.tunnel.log });
+      else if (tunnel) try { tunnel.kill(); } catch { /* gone */ }
       const r = rs.get(id) || run;
       r.endedAt = new Date().toISOString(); r.durationMs = Date.now() - started; r.exitCode = code;
       const xml = path.join(prep.cwd, 'target', 'surefire-reports', 'testng-results.xml');
@@ -1747,6 +1875,16 @@ Object.assign(Panel.prototype.handlers, {
         const tail = fs.readFileSync(path.join(dir, 'maven.log'), 'utf8').split(/\r?\n/).filter((l) => /ERROR|BUILD FAILURE|Exception/.test(l)).slice(0, 12).join('\n');
         r.problem = tail || 'The run ended without TestNG results. See the log.';
       }
+      // 0.10.28: the app on the cloud phone could not reach a server through the tunnel (VPN off?): say so, by name
+      try {
+        if (run.tunnel && run.tunnel.log) {
+          const all = fs.readFileSync(run.tunnel.log, 'utf8');
+          const own = all.slice(tunnelLogFrom || 0);
+          try { learnTunnelServers(ctx.dir, own); } catch { /* not kept */ }
+          const hosts = RUN.tunnelUnreachable(own);
+          if (hosts.length) r.networkProblem = { hosts, text: `The app on the cloud phone could not reach ${hosts.map((h) => h.host).join(', ')} through the tunnel: this computer cannot reach it either. Connect the VPN (or the network those servers are on), then run again. Failures in this run are probably caused by that, not by the app or the scripts.` };
+        }
+      } catch { /* no tunnel log */ }
       r.linkedCases = rs.recordCaseResults(r);
       // learn which locator actually worked on the device (agent-created frameworks write target/locator-usage.json)
       try {
@@ -1762,6 +1900,15 @@ Object.assign(Panel.prototype.handlers, {
       try { this.makeRunReport(ctx, rs, r, prep.cwd); } catch { /* the run page still shows everything */ }
       rs.save(r);
       this.post({ type: 'runDone', clientId, clientName: ctx.client.name, id, status: r.status, totals: r.totals || null });
+      // 0.10.28: every failed test failed because the phone session never started (no step ran, so nothing happened in the
+      // app): run those once more by itself. Any other failure is a person's decision (a test may already have moved money).
+      const failedTests = (r.tests || []).filter((t) => t.status === 'FAIL');
+      if (r.status === 'failed' && !retryOf && !r.networkProblem && failedTests.length && !(r.configFailures || []).length
+        && failedTests.every((t) => t.error && t.error.plain && t.error.plain.noStepRan)) {
+        r.autoRetry = true; rs.save(r);
+        this.post({ type: 'notice', text: `The phone session did not start for ${failedTests.length} test(s) - running them once more…` });
+        this.runRetryFailed({ id, confirmSensitive: !!r.sensitiveConfirmed }).catch((e) => this.post({ type: 'notice', text: `Could not run them again: ${e.message}` }));
+      }
       if (r.allure) REPORT.generateAllure(path.join(dir, 'allure-results'), path.join(dir, 'allure')).then((file) => { if (!file) return; const x = rs.get(id); if (x) { x.allure = { ...(x.allure || {}), report: 'allure/index.html' }; rs.save(x); } });
     });
     return { id, command: run.command };

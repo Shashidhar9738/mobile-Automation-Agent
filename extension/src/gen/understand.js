@@ -24,6 +24,8 @@ function parseTestData(text) {
   }
   return out;
 }
+/** 0.10.28: a step's wording, for reusing an answer across test cases ("2. Confirm with PIN." = "confirm with pin"). */
+const normStep = (t) => String(t || '').toLowerCase().replace(/^\s*\d+[.)]\s*/, '').replace(/[^a-z0-9&>]+/g, ' ').trim();
 const dataKey = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
 // 0.10.27: a step done by someone else or on another phone ("Admin approves", "Payer clicks Approve", "Device 2: ...")
@@ -36,6 +38,9 @@ const VERB_START = /^(?:tap|click|press|hit|select|choose|touch|enter|type|input
 function splitCompound(step) {
   const raw = String(step);
   if (ACTOR.test(raw) || OTHER_PHONE.test(raw)) return [raw.trim()];
+  // 0.10.28: "Select India from the Country dropdown" = open the dropdown, then pick the option
+  const dd = /^\s*(?:\d+[.)]\s*)?(?:select|choose|pick)\s+["“']?(.+?)["”']?\s+(?:from|in)\s+(?:the\s+)?(.+?)\s+(?:dropdown|drop-down|list|picker|spinner)\s*[.!]*$/i.exec(raw);
+  if (dd && dd[1].split(/\s+/).length <= 5) return [`Tap ${dd[2].trim()}`, `Tap ${dd[1].trim()}`];
   // 0.10.27: "Settings > Change PIN" / "Send money > enter amount" = tap each screen on the path, then the last part
   if (/\s>\s/.test(raw)) {
     const segs = raw.replace(/^\s*(?:\d+[.)]\s*)?/, '').split(/\s+>\s+/).map((x) => x.trim().replace(/^(?:go to|navigate to|open)\s+/i, '')).filter(Boolean);
@@ -109,6 +114,29 @@ function parseAction(text, data) {
   s = s.replace(/^(?:the\s+)?(?:user|customer|tester)\s+(?:should\s+|will\s+|can\s+|must\s+)?/i, '')
     .replace(/^(taps|clicks|presses|selects|chooses|touches|enters|types|opens|navigates|scrolls|swipes|waits|verifies|checks|searches|observes|leaves)\b/i,
       (v) => ({ touches: 'touch', presses: 'press', searches: 'search', verifies: 'verify' }[v.toLowerCase()] || v.slice(0, -1)));
+  // 0.10.28: more everyday phrasings, mapped onto actions the generators already write
+  if ((m = /^(?:search|look)\s+for\s+["“']?(.+?)["”']?\s*[.!]*$/i.exec(s))) {
+    return { action: 'type', target: 'Search', kindHint: 'field', dataKey: 'search', value: m[1].trim(), valueFrom: 'step', category: CATEGORY.INTERPRETED,
+      note: `Types "${m[1].trim()}" into the Search field. If the app needs a tap on a search icon first, add "Tap Search" before it.` };
+  }
+  if ((m = /^(?:swipe|scroll)\s+(?:through\s+)?(?:the\s+)?(?:banners?|carousel|slides?|offers?)(?:\s+(left|right))?\s*[.!]*$/i.exec(s))) {
+    const dir = (m[1] || 'left').toLowerCase();
+    return { action: 'swipe', value: dir, category: CATEGORY.INTERPRETED, note: `Swipes ${dir} once on the screen (the banner area is not known; record the step for an exact swipe).` };
+  }
+  if (/^(?:pull\s+(?:down\s+)?to\s+refresh|refresh(?:\s+the)?(?:\s+(?:screen|page|home|list))?)\s*[.!]*$/i.test(s)) {
+    return { action: 'swipe', value: 'down', category: CATEGORY.INTERPRETED, note: 'Pull to refresh = the finger moves down from the top of the list.' };
+  }
+  if ((m = /^(?:select|choose|pick)\s+["“']?(.+?)["”']?\s+(?:from|in)\s+(?:the\s+)?(.+?)\s+(?:dropdown|drop-down|list|picker|spinner)\s*[.!]*$/i.exec(s))) {
+    // one step = two taps; splitCompound cannot split it, so the generators get a 'tap' with a note to add the first tap
+    return { action: 'unknown', text: s, category: CATEGORY.CONFIRM, unclear: 'dropdown',
+      question: `"${s}" is two taps. Answer "Tap ${cleanTarget(m[2]).name}, then tap ${m[1].trim()}" (or correct the labels as the app shows them).` };
+  }
+  if (/^(?:enter\s+)?(?:accept|agree(?:\s+to)?|tick|check)\s+(?:the\s+)?(?:t\s*&\s*c|t&cs?|terms(?:\s+(?:and|&)\s+conditions)?|terms of (?:use|service)|privacy policy)\b/i.test(s)) {
+    return { action: 'check', target: 'Terms and conditions', value: 'on', category: CATEGORY.INTERPRETED, note: 'Ticks the terms checkbox. If the app has a button (e.g. "Accept"), answer "Tap Accept" instead.' };
+  }
+  if (/^(?:log\s*out|logout|sign\s*out)\s*[.!]*$/i.test(s)) {
+    return { action: 'tap', target: 'Logout', category: CATEGORY.INTERPRETED, note: 'Taps "Logout". If it is inside a menu, write the path, e.g. "Hamburger menu > Logout".' };
+  }
   if (/^(launch|open|start|run|relaunch)\s+(the\s+)?(?:[\w&'-]+\s+){0,3}?(app|application)\b/i.test(s)) return { action: 'launch', category: CATEGORY.EXPLICIT, note: 'Done automatically before each test.' };
   if ((m = /^(?:log ?in|login|sign ?in)\b(.*)$/i.exec(s))) {
     return { action: 'login', category: CATEGORY.INTERPRETED, detail: m[1].trim(), note: 'Login is several actions (enter user, enter PIN/password, tap Log in). They are generated from the login screen.' };
@@ -365,7 +393,10 @@ function analyzeCase(tc, answers = {}, opts = {}) {
       const id = `${n}${parts.length > 1 ? `.${i + 1}` : ''}`;
       let item = { n, sub: parts.length > 1 ? i + 1 : 0, id, text: p, original: raw, ...parseAction(p, data) };
       if (item.action === 'unknown') {
-        const ans = A.case[`step:${id}`];
+        // 0.10.28: an answer given for the same step wording in another test case of this client is reused
+        const own = A.case[`step:${id}`]; const shared = !own && ((A.client || {}).steps || {})[normStep(p)];
+        const ans = own || shared;
+        if (shared) item.reusedAnswer = true;
         // 0.10.24: an answer can be several actions ("Tap Language, then tap English"): one step each
         const many = ans ? splitCompound(ans).map((a) => ({ a, p: parseAction(a, data) })) : [];
         if (many.length > 1 && many.every((x) => x.p.action !== 'unknown')) {
@@ -384,7 +415,9 @@ function analyzeCase(tc, answers = {}, opts = {}) {
         else if (saved) Object.assign(item, { value: saved.value, valueFrom: saved.from, category: CATEGORY.INTERPRETED, note: `Uses the saved login (${saved.from}). Answer this step to use another value.` });
         else ask(qid, secret ? 'secret' : 'value', item.question, secret ? 'client' : 'case');
       } else if (item.action === 'verifyOutcome') {
-        const ans = A.case[`check:step${id}`];
+        const ownCheck = A.case[`check:step${id}`]; const sharedCheck = !ownCheck && ((A.client || {}).steps || {})[normStep(p)];   // 0.10.28
+        const ans = ownCheck || sharedCheck;
+        if (sharedCheck) item.reusedAnswer = true;
         // a step read as a check can really be an action ("Confirm Logout." = tap the confirm button): an answer
         // like "Tap Yes" turns it back into that action
         const asAction = ans && /^(tap|click|press|select|choose|enter|type|swipe|scroll)\b/i.test(ans.trim()) ? parseAction(ans, data) : null;
@@ -392,6 +425,7 @@ function analyzeCase(tc, answers = {}, opts = {}) {
         else if (ans) Object.assign(item, checkFromAnswer(ans));
         else ask(`check:step${id}`, 'check', item.question);
       }
+      if (item.reusedAnswer && !item.note) item.note = 'Answered in another test case of this client (same step wording). Answer here to change it for this test case only.';
       steps.push(item);
     });
   }
@@ -447,4 +481,4 @@ function analyzeCase(tc, answers = {}, opts = {}) {
     preconditions, steps, checks, questions, counts, targets, ready: questions.length === 0 };
 }
 
-module.exports = { analyzeCase, parseAction, parseCheck, parseTestData, splitCompound, cleanTarget, CATEGORY, dataKey };
+module.exports = { normStep, analyzeCase, parseAction, parseCheck, parseTestData, splitCompound, cleanTarget, CATEGORY, dataKey };

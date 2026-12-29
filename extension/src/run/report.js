@@ -37,7 +37,8 @@ function buildRunReport(run, { clientName = '', shots = [], logTail = '', caseId
   const failCards = fails.map((x) => {
     const own = shotFor(x); own.forEach((s) => used.add(s.name));
     return `<div class="card fail"><div><b>${esc(caseOf(x))}</b> <code>${esc(String(x.className || '').split('.').pop())}.${esc(x.method)}</code>${x.description ? ` <span class="muted">${esc(x.description)}</span>` : ''}</div>
-      <p><b>${esc(x.error ? String(x.error.type).split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>
+      ${x.error && x.error.plain ? `<p><b>${esc(x.error.plain.text)}</b> ${esc(x.error.plain.hint)}</p>` : ''}
+      <p${x.error && x.error.plain ? ' class="muted"' : ''}><b>${esc(x.error ? String(x.error.type).split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>
       ${own.map((s) => `<figure><img src="${s.dataUri}" alt="${esc(s.name)}"><figcaption>${esc(s.name)}</figcaption></figure>`).join('')}
       ${x.error && x.error.stack ? `<details><summary>Technical details</summary><pre>${esc(x.error.stack)}</pre></details>` : ''}</div>`;
   }).join('');
@@ -65,6 +66,7 @@ footer{margin-top:40px;font-size:12px;color:var(--muted)}@media print{details{di
 <div class="muted">${clientName ? `${esc(clientName)} · ` : ''}started ${esc(r.startedAt ? new Date(r.startedAt).toLocaleString() : '—')} · took ${dur(r.durationMs)}${r.retryOf ? ` · repeated the failed tests of run ${esc(r.retryOf)}` : ''}</div>
 ${t ? `<div class="tiles"><div class="tile"><div class="n">${t.total}</div>tests</div><div class="tile ok"><div class="n">${t.passed}</div>passed</div><div class="tile bad"><div class="n">${t.failed}</div>failed</div><div class="tile warn"><div class="n">${t.skipped}</div>skipped</div>${pct != null ? `<div class="tile"><div class="n">${pct}%</div>pass rate</div>` : ''}</div>
 <div class="bar" aria-label="${t.passed} passed, ${t.failed} failed, ${t.skipped} skipped">${t.total ? `<i style="width:${(t.passed / t.total) * 100}%;background:var(--ok)"></i><i style="width:${(t.failed / t.total) * 100}%;background:var(--bad)"></i><i style="width:${(t.skipped / t.total) * 100}%;background:var(--warn)"></i>` : ''}</div>` : ''}
+${r.networkProblem ? `<div class="card fail"><b>Network problem:</b> ${esc(r.networkProblem.text)}</div>` : ''}
 ${r.problem ? `<div class="card fail"><b>The run did not produce test results.</b> Usually the project did not compile, the device or Appium was not reachable, or a setting is missing.<pre>${esc(r.problem)}</pre></div>` : ''}
 ${(r.configFailures || []).length ? `<div class="card warn"><b>Set-up failed before the tests</b> — the tests after it were skipped.${r.configFailures.map((x) => `<p><code>${esc(x.method)}</code>: ${esc((x.error && x.error.message) || '')}</p>${x.error && x.error.stack ? `<details><summary>Technical details</summary><pre>${esc(x.error.stack)}</pre></details>` : ''}`).join('')}</div>` : ''}
 ${fails.length ? `<h2>Why tests failed (${fails.length})</h2>${failCards}` : ''}

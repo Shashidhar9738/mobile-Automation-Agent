@@ -205,6 +205,7 @@ function parseTestngResults(xml) {
         startedAt: attr(a, 'started-at'), description: attr(a, 'description'),
         error: ex ? { type: ex[1], message: unxml((/<message>([\s\S]*?)<\/message>/.exec(ex[2]) || [])[1] || '').slice(0, 2000), stack: unxml((/<full-stacktrace>([\s\S]*?)<\/full-stacktrace>/.exec(ex[2]) || [])[1] || '').slice(0, 6000) } : null,
       };
+      if (r.error) { const plain = explainFailure(r.error); if (plain) r.error.plain = plain; }   // 0.10.28
       if (/is-config="true"/.test(a)) { if (r.status === 'FAIL') config.push(r); continue; }
       tests.push(r);
     }
@@ -285,4 +286,58 @@ class RunManager {
   isRunning(id) { return this.active.has(id); }
 }
 
-module.exports = { suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };
+/**
+ * 0.10.28: what a test failure means, in plain words, and whether it was the phone/cloud/network rather than the test
+ * (infra: worth one automatic retry). Returns { text, hint, infra } or null when the error is not recognised.
+ */
+function explainFailure(error) {
+  if (!error) return null;
+  const all = `${error.type || ''} ${error.message || ''}`;
+  const q = (/["'“]([^"'”]{1,60})["'”]/.exec(error.message || '') || [])[1];
+  const secs = (/(\d+)\s*(?:s\b|sec|second)/i.exec(error.message || '') || [])[1];
+  if (/SessionNotCreated|Could not start a new session|could not start the app|session not created/i.test(all)) {
+    return { infra: true, noStepRan: true, text: 'The phone session could not start (no test step ran).', hint: 'Often the cloud phone was busy or the cloud had a hiccup: run again. If it repeats, check the phone and app on the Cloud devices page.' };
+  }
+  if (/UnknownHost|Connection refused|ECONNRESET|ETIMEDOUT|socket hang up|Connection reset|50[234]\b|Bad Gateway|Service Unavailable|NoSuchSession|session.*(terminated|not found|deleted)|invalid session id/i.test(all)) {
+    return { infra: true, text: 'The connection to the phone was lost during the test.', hint: 'A network or cloud hiccup (or the VPN dropped). Run again; if it repeats, check the VPN and the tunnel.' };
+  }
+  if (/fill it in|is empty in testdata|test data .* empty/i.test(all)) {
+    return { infra: false, text: `A test data value is still empty${q ? `: ${q}` : ''}.`, hint: 'Fill it in on the Test cases page (Test data file), then run again.' };
+  }
+  if (/environment variable/i.test(all) && /not set|missing|empty/i.test(all)) {
+    return { infra: false, text: `An environment variable the test needs is not set${q ? `: ${q}` : ''}.`, hint: 'Set it as a Windows user environment variable and restart VS Code / IntelliJ.' };
+  }
+  if (/NoSuchElement|no such element|could not be located|not found on (the )?screen|was not found|element not found/i.test(all)) {
+    return { infra: false, text: `The element ${q ? `"${q}" ` : ''}was not found on the screen.`, hint: 'The app may be on another screen than the test expects (look at the failure screenshot), or the element\'s locator changed: capture that screen again.' };
+  }
+  if (/TimeoutException|Expected condition failed|timed out|waiting for/i.test(all)) {
+    return { infra: false, text: `Waited${secs ? ` ${secs} s` : ''} but ${q ? `"${q}"` : 'the expected element'} did not appear.`, hint: 'The app was slower than the wait, or showed another screen (see the screenshot). If the app is just slow, raise app.startSeconds / the wait in the config.' };
+  }
+  if (/StaleElementReference/i.test(all)) {
+    return { infra: false, text: 'The screen changed while the test was using an element.', hint: 'Usually timing: run again. If it repeats, add a wait for the screen before that step.' };
+  }
+  if (/AssertionError|expected \[|but found/i.test(all)) {
+    return { infra: false, text: `A check failed${q ? ` (${q})` : ''}: the app did not show what the test case expects.`, hint: 'Compare the failure screenshot with the expected result: either the app has a bug, or the expected text in the test case differs from the app.' };
+  }
+  return null;
+}
+
+/** 0.10.28: an offline Maven run (-o) that failed only because a library or plugin is not downloaded yet. */
+function offlineMissing(log) {
+  return /offline mode|has not been downloaded from it before|Cannot access \S+ in offline mode|in offline mode and the artifact/i.test(String(log || ''))
+    && !/Tests run:\s*\d+/.test(String(log || ''));
+}
+
+/**
+ * 0.10.28: servers the cloud phone's app could not reach through the LambdaTest tunnel (LT.exe logs "dial tcp HOST:PORT:
+ * i/o timeout" / "connection refused" / "no such host"): this computer itself cannot reach them - usually the VPN is off.
+ */
+function tunnelUnreachable(log) {
+  const hosts = new Map();
+  for (const m of String(log || '').matchAll(/dial tcp ([^\s:]+:\d+): ?(i\/o timeout|connect: connection refused|connectex[^\t{]*|lookup [^\t{]*no such host)/gi)) {
+    hosts.set(m[1], (hosts.get(m[1]) || 0) + 1);
+  }
+  return [...hosts].map(([host, count]) => ({ host, count }));
+}
+
+module.exports = { tunnelUnreachable, explainFailure, offlineMissing, suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };

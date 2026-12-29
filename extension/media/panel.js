@@ -909,7 +909,15 @@
     const unmatched = G.analyses.reduce((n, a) => n + Object.values(a.matches).filter((m) => !m.linked && !(m.candidates[0] && m.candidates[0].score >= 0.8)).length, 0);
     const review = `<h2>2. Check how each test case was understood</h2>
       <p class="muted small"><span class="badge ok">Clear in the test case</span> <span class="badge warn">Interpreted — please check</span> <span class="badge bad">Needs your answer</span>. Every screen element a step uses must be linked to a known element (a "locator"); unknown ones can be added by hand now, or captured from a phone later.</p>
-      ${open || unmatched ? `<div class="help">${open} question(s) and ${unmatched} unknown element(s) left. You can still generate: those test cases become <b>DRAFT</b> — written and compiled, but switched off until resolved.</div>` : '<div class="help">Everything is understood. You can generate the scripts.</div>'}
+      ${open || unmatched ? `<div class="help">${open} question(s) and ${unmatched} unknown element(s) left. You can still generate: those test cases become <b>DRAFT</b> — written and compiled, but switched off until resolved. An answer to a step is reused for the same step in this client's other test cases.</div>` : '<div class="help">Everything is understood. You can generate the scripts.</div>'}
+      <details class="small"><summary>How to write steps the agent automates without questions</summary><div class="help small">
+        <b>One action per step, with the label the app shows:</b> "Tap Send money", "Enter amount as 500", "Tap Confirm" — not "Send money and confirm".<br>
+        <b>Paths are fine:</b> "Settings &gt; Change PIN" becomes two taps.<br>
+        <b>Name the element, not "it" / "the button" / "the required option".</b><br>
+        <b>Expected results name exact text or elements:</b> <code>"Transaction successful" message is displayed</code>, <code>Home screen is displayed</code> — not "proper message is shown" or "works fine".<br>
+        <b>Values:</b> put them in the step ("Enter amount as 500") or in the test case's Mobile number / PIN / Amount fields; PINs as <code>env:NAME</code>.<br>
+        <b>Another person or phone</b> ("Admin approves", "Receiver accepts") cannot run inside the same test: make it its own test case.<br>
+        Also understood: "Search for X", "Select X from the Y dropdown", "Swipe banners", "Pull to refresh", "Accept T&amp;C", "Logout", "User taps X".</div></details>
       ${clientQuestions(G.analyses)}
       ${G.analyses.map(caseCard).join('')}`;
     const preview = G.preview ? previewCard(G.preview) : '';
@@ -1414,7 +1422,10 @@
     const TD = P.testData; const tdEmpty = TD ? TD.empty : [];
     const tdNote = tdEmpty.length ? `<div class="help small"><b>Test data to fill in:</b> ${tdEmpty.length} value(s) are still empty in <code>${esc(TD.file)}</code> — ${tdEmpty.slice(0, 8).map((x) => `<code>${esc(x.key)}</code>`).join(', ')}${tdEmpty.length > 8 ? ` +${tdEmpty.length - 8} more` : ''}. Tests that read an empty value stop with "fill it in". Secrets (PIN, password, OTP): write <code>env:NAME</code> and set that environment variable — never the value itself.
       <button class="btn secondary" data-act="runOpenTest" data-file="${esc(TD.file)}" data-line="${tdEmpty[0].line}">Open ${esc(TD.file.split('/').pop())} ↗</button></div>` : '';
-    const what = `<div class="card"><h3>1. What to run</h3>${tdNote}
+    // 0.10.28: env:NAME secrets whose variable is not set on this computer (the run would stop at that value)
+    const tdEnv = TD && TD.missingEnv ? TD.missingEnv : [];
+    const envNote = tdEnv.length ? `<div class="help small"><span class="badge warn">Not set</span> <b>Environment variable(s) missing on this computer:</b> ${[...new Set(tdEnv.map((x) => x.env))].map((n) => `<code>${esc(n)}</code>`).join(', ')} (used by ${tdEnv.slice(0, 4).map((x) => `<code>${esc(x.key)}</code>`).join(', ')}${tdEnv.length > 4 ? ` +${tdEnv.length - 4} more` : ''}). Tests that read them stop there. Set each one as a Windows user environment variable (Start → "Edit environment variables for your account"), then restart VS Code / IntelliJ so the agent sees it.</div>` : '';
+    const what = `<div class="card"><h3>1. What to run</h3>${tdNote}${envNote}
       <div class="row">${tab('suite', `Suite (XML) · ${P.suites.length}`)}${tab('tests', `Individual tests · ${nTests}`)}${P.automated.length ? tab('cases', `Test cases by ID · ${P.automated.length}`) : ''}</div>
       ${R.mode === 'suite' ? suitePart() : R.mode === 'tests' ? testsPart() : R.mode === 'cases' ? (P.automated.length ? `<div class="row"><button class="btn link" data-act="runSelAll">select all</button><button class="btn link" data-act="runSelNone">clear</button></div>
         ${categoryChips(P.categories, S.runCat || '', 'runCat')}
@@ -1466,6 +1477,7 @@
     return `<h2>Run ${esc(r.id)}</h2>${reportRow}
       <div class="card"><p><span class="badge ${b[0]}">${esc(b[1])}</span> ${t ? `<b>${t.passed}</b> passed, <b>${t.failed}</b> failed, <b>${t.skipped}</b> skipped of ${t.total}` : ''} · ${dur(r.durationMs)} · started ${esc(new Date(r.startedAt).toLocaleString())}</p>
         <p class="muted small">Command: <code>${esc(r.command)}</code>${Object.keys(r.props || {}).length ? ` · settings: ${Object.entries(r.props).filter(([, v]) => v).map(([k, v]) => `<code>${esc(k)}=${esc(v)}</code>`).join(' ')}` : ''}</p>
+        ${r.networkProblem ? `<div class="help warn"><b>Network problem:</b> ${esc(r.networkProblem.text)}</div>` : ''}
         ${r.problem ? `<div class="help"><b>The run did not produce test results.</b> Usually the project did not compile, the device/Appium was not reachable, or a setting is missing. The important lines:<pre class="small" data-css="white-space:pre-wrap">${esc(r.problem)}</pre></div>` : ''}
         ${(r.configFailures || []).length ? `<div class="help"><b>Set-up failed</b> (before the tests): ${r.configFailures.map((x) => `<code>${esc(x.method)}</code>: ${esc((x.error && x.error.message) || '')}`).join('<br>')}<br><span class="muted small">When set-up fails, TestNG skips the tests.</span></div>` : ''}
         ${r.locatorLearning && r.locatorLearning.elements ? `<p class="small">Locators learned from this run: ${r.locatorLearning.elements} element(s) checked${r.locatorLearning.reranked.length ? `; better way moved first for ${r.locatorLearning.reranked.map(esc).join(', ')}` : ''}. See <button class="btn link" data-go="locators">Locator repository</button>.</p>` : ''}
@@ -1474,7 +1486,8 @@
       ${fails.length || r.problem ? `<div class="row"><button class="btn secondary" data-act="runCopilotExplain" data-id="${esc(r.id)}" ${S.busy ? 'disabled' : ''}>Ask Copilot why it failed</button><span class="muted small">errors and log lines only, PINs/codes masked — suggestions only</span></div>` : ''}
       ${(S.explain || {})[r.id] ? explainList(S.explain[r.id]) : ''}
       ${fails.length ? `<h3>Why tests failed</h3>${fails.map((x) => `<div class="card"><b>${esc(x.caseId || '')}</b> <code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code> ${x.description ? `<span class="muted small">${esc(x.description)}</span>` : ''}
-        <p class="small"><b>${esc(x.error ? x.error.type.split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>${prevCode(r, x)}${x.error && x.error.stack ? `<details><summary class="small">technical details</summary><pre class="small" data-css="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(x.error.stack)}</pre></details>` : ''}</div>`).join('')}` : ''}
+        ${x.error && x.error.plain ? `<p><b>${esc(x.error.plain.text)}</b> <span class="small">${esc(x.error.plain.hint)}</span>${x.retried ? ' <span class="badge">retried once</span>' : ''}</p>` : ''}
+        <p class="small${x.error && x.error.plain ? ' muted' : ''}"><b>${esc(x.error ? x.error.type.split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>${prevCode(r, x)}${x.error && x.error.stack ? `<details><summary class="small">technical details</summary><pre class="small" data-css="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(x.error.stack)}</pre></details>` : ''}</div>`).join('')}` : ''}
       ${tests.length ? `<div class="card table-wrap"><table class="small"><tr><th>Test case</th><th>Test method</th><th>Result</th><th>Time</th></tr>${tests.map((x) => { const tb = TEST_BADGE[x.status] || ['', x.status]; return `<tr><td>${esc(x.caseId || '—')}</td><td><code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code></td><td><span class="badge ${tb[0]}">${tb[1]}</span></td><td>${dur(x.durationMs)}</td></tr>`; }).join('')}</table></div>` : ''}
       <h3>Reports, screenshots and logs</h3><div class="card small">
         ${A.html.length ? `<p>Reports made by the run: ${A.html.filter((h) => !/[\/]old[\/]/.test(h.file)).map((h) => `<button class="btn link" data-act="runArtifact" data-id="${esc(r.id)}" data-file="${esc(h.file)}">${esc(h.kind)}: ${esc(h.file.split('/').pop())}</button>`).join(' ')}</p>` : '<p class="muted">The run produced no HTML report.</p>'}
