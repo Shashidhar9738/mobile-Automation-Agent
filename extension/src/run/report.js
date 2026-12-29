@@ -37,6 +37,7 @@ function buildRunReport(run, { clientName = '', shots = [], logTail = '', caseId
   const failCards = fails.map((x) => {
     const own = shotFor(x); own.forEach((s) => used.add(s.name));
     return `<div class="card fail"><div><b>${esc(caseOf(x))}</b> <code>${esc(String(x.className || '').split('.').pop())}.${esc(x.method)}</code>${x.description ? ` <span class="muted">${esc(x.description)}</span>` : ''}</div>
+      ${x.error && x.error.appSaid ? `<p><b>The app showed: ${esc(x.error.appSaid)}</b> (on the screen when the test failed: the app or its server said no, not the script)</p>` : ''}
       ${x.error && x.error.plain ? `<p><b>${esc(x.error.plain.text)}</b> ${esc(x.error.plain.hint)}</p>` : ''}
       <p${x.error && x.error.plain ? ' class="muted"' : ''}><b>${esc(x.error ? String(x.error.type).split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>
       ${own.map((s) => `<figure><img src="${s.dataUri}" alt="${esc(s.name)}"><figcaption>${esc(s.name)}</figcaption></figure>`).join('')}

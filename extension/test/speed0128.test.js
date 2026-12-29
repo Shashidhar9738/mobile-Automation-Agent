@@ -43,11 +43,21 @@ test('framework upgrade replaces only framework Java files nobody changed, and r
     fs.writeFileSync(path.join(dir, cfg), 'app.session=method\n# my settings\n'); man[cfg] = sha('x');
     fs.writeFileSync(path.join(dir, '.mobile-agent', 'generated.json'), JSON.stringify(man));
     assert.equal(F.frameworkVersionOf(dir), 7);
+    // a framework file someone changed blocks the whole upgrade (the files depend on each other): nothing is touched
+    const blocked = F.upgradeFramework(dir, gen());
+    assert.deepEqual([blocked.blocked, blocked.updated, blocked.kept], [true, [], [dm]]);
+    assert.equal(fs.readFileSync(path.join(dir, bt), 'utf8'), oldBt);
+    assert.equal(F.frameworkVersionOf(dir), 7);
+    // untouched v7 files: replaced, and a framework file new in v8 (locators/Busy.java) is added
+    const oldDm = '// old v7 DriverManager\n'; fs.writeFileSync(path.join(dir, dm), oldDm); man[dm] = sha(oldDm);
+    const busy = r.files.find((f) => f.path.endsWith('locators/Busy.java')).path;
+    fs.rmSync(path.join(dir, busy)); delete man[busy];
+    fs.writeFileSync(path.join(dir, '.mobile-agent', 'generated.json'), JSON.stringify(man));
     const u = F.upgradeFramework(dir, gen());
-    assert.deepEqual(u.updated, [bt]);
-    assert.deepEqual(u.kept, [dm]);
+    assert.deepEqual(u.updated.sort(), [bt, dm, busy].sort());
+    assert.deepEqual(u.kept, []);
     assert.equal(fs.readFileSync(path.join(dir, bt), 'utf8'), file(r, 'core/BaseTest.java'));
-    assert.equal(fs.readFileSync(path.join(dir, dm), 'utf8'), '// a person changed this DriverManager\n');
+    assert.equal(fs.readFileSync(path.join(dir, busy), 'utf8'), file(r, 'locators/Busy.java'));
     assert.equal(fs.readFileSync(path.join(dir, cfg), 'utf8'), 'app.session=method\n# my settings\n', 'settings are never touched');
     assert.equal(F.frameworkVersionOf(dir), 8);
     assert.deepEqual(F.upgradeFramework(dir, gen()).updated, [], 'nothing to do the second time');

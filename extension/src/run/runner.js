@@ -340,4 +340,25 @@ function tunnelUnreachable(log) {
   return [...hosts].map(([host, count]) => ({ host, count }));
 }
 
-module.exports = { tunnelUnreachable, explainFailure, offlineMissing, suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };
+/** 0.10.28: requests the app sent through the tunnel that got no answer before the phone gave up ("context canceled"). */
+function tunnelNoAnswer(log) {
+  const hosts = new Map();
+  for (const m of String(log || '').matchAll(/context canceled for http request from host ([^\s:]+:\d+)/gi)) hosts.set(m[1], (hosts.get(m[1]) || 0) + 1);
+  return [...hosts].map(([host, count]) => ({ host, count }));
+}
+
+/**
+ * 0.10.28: the app's own error message on the screen saved when a test failed ("Error", "Something went wrong",
+ * "PIN incorrecto"...), so a person sees at once that the APP (or its server) said no - not the script.
+ */
+const APP_ERROR = /error|wrong|fail|fall[oó]|incorrect|invalid|inv[aá]lid|denied|blocked|bloque|locked|expired|caducad|try again|int[eé]ntelo|no (?:se )?pudo|unable|not available|no disponible|timeout|tiempo/i;
+function appMessage(xml) {
+  const texts = [];
+  for (const m of String(xml || '').matchAll(/\b(?:text|label)="([^"]{2,200})"/g)) {
+    const t = m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+    if (t && APP_ERROR.test(t) && !texts.includes(t)) texts.push(t);
+  }
+  return texts.length ? texts.slice(0, 3).join(' - ') : null;
+}
+
+module.exports = { appMessage, tunnelNoAnswer, tunnelUnreachable, explainFailure, offlineMissing, suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };

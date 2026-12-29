@@ -945,6 +945,31 @@ Panel.prototype.checkCloudDevice = async function checkCloudDevice(clientId, cfg
   throw new Error(`${r.message} Change it on the Cloud devices page, then run again.`);
 };
 
+/**
+ * 0.10.28: a login the tests already use, from the project's testdata.properties: one test case's (or a shared) mobile
+ * number + PIN, never a deliberately wrong one ("invalid", "wrong", "new" ...). PINs given as env:NAME are read from the
+ * environment. Returns { user, secret, userKey, secretKey } or null; { missingEnv } when the PIN's variable is not set.
+ */
+function loginFromTestData(root) {
+  if (!root) return null;
+  let text = ''; try { text = fs.readFileSync(path.join(root, 'src', 'test', 'resources', 'testdata', 'testdata.properties'), 'utf8'); } catch { return null; }
+  const BAD = /invalid|wrong|incorrect|new|old|confirm|other|second|receiver|payee|blocked|locked/i;
+  const groups = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*([^#!=\s][^=]*?)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m || !m[2] || BAD.test(m[1])) continue;
+    const i = m[1].indexOf('.'); const g = i > 0 ? m[1].slice(0, i) : ''; const name = i > 0 ? m[1].slice(i + 1) : m[1];
+    const e = groups.get(g) || {}; groups.set(g, e);
+    if (!e.user && /mobile|msisdn|phone|user/i.test(name)) e.user = [m[1], m[2]];
+    else if (!e.secret && /(^|_|\.)(pin|password|passcode|mpin)($|_)/i.test(name)) e.secret = [m[1], m[2]];
+  }
+  const pick = [...groups.values()].find((e) => e.user && e.secret);
+  if (!pick) return null;
+  let secret = pick.secret[1];
+  if (/^env:/.test(secret)) { const n = secret.slice(4); secret = process.env[n]; if (!secret) return { missingEnv: n }; }
+  return { user: pick.user[1], secret, userKey: pick.user[0], secretKey: pick.secret[0] };
+}
+
 Panel.prototype.cloudSession = async function cloudSession(title, work, { preLogin = false } = {}) {
   const ctx = this.genCtx(); const cfg = ctx.client.cloud;
   if (!cfg || !cfg.provider) throw new Error('Set up a cloud device service first (Cloud devices page).');
@@ -952,10 +977,17 @@ Panel.prototype.cloudSession = async function cloudSession(title, work, { preLog
   if (!key) throw new Error('Enter your access key first (Cloud devices page).');
   await this.checkCloudDevice(ctx.id, cfg, key);
   const { hub, capabilities } = CLOUD.sessionCapabilities(cfg, { name: `${title} - ${ctx.client.name || ctx.id}` });
-  const login = ctx.answers.client.login;
-  if (!login || !login.user || !SECRET_REF.test(login.secret || '')) throw new Error('Save the client\'s login first (mobile number and the PIN as env:NAME): open a test case that logs in and answer the login question.');
-  const secretValue = process.env[login.secret.slice(4)];
-  if (!secretValue) throw new Error(`The environment variable ${login.secret.slice(4)} is not set on this computer, so the agent cannot type the PIN. Set it, then restart VS Code.`);
+  let login = ctx.answers.client.login; let secretValue; let loginFrom = '';
+  if (login && login.user && SECRET_REF.test(login.secret || '')) {
+    secretValue = process.env[login.secret.slice(4)];
+    if (!secretValue) throw new Error(`The environment variable ${login.secret.slice(4)} is not set on this computer, so the agent cannot type the PIN. Set it, then restart VS Code.`);
+  } else {
+    // 0.10.28: no login question answered - use the mobile number and PIN the tests already use (testdata.properties)
+    const td = loginFromTestData((ctx.client.framework || {}).path);
+    if (!td) throw new Error('Save the client\'s login first (mobile number and the PIN as env:NAME): open a test case that logs in and answer the login question - or fill in a mobile number and PIN in the project\'s testdata.properties (for example TC_01.mobile_number and TC_01.pin).');
+    if (td.missingEnv) throw new Error(`testdata.properties gives the PIN as env:${td.missingEnv}, which is not set on this computer. Set it, then restart VS Code.`);
+    login = { user: td.user }; secretValue = td.secret; loginFrom = ` (logging in with ${td.userKey} / ${td.secretKey} from testdata.properties)`;
+  }
   const db = ctx.repo.load();
   const L = CG.findLoginElements((p, sc) => ctx.repo.match(p, { screen: sc, db }), db);
   const best = (el) => { const st = el && el.strategies.find((x) => x.platform !== 'ios'); return st ? { strategy: st.strategy, value: st.value } : null; };
@@ -969,7 +1001,7 @@ Panel.prototype.cloudSession = async function cloudSession(title, work, { preLog
   const screens = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, cancellable: true, title: `${title} on ${p.name} (${cfg.device.name})` }, async (progress, token) => {
     const log = (m) => progress.report({ message: m });
     try {
-      log('starting the phone and installing the app… (1–3 minutes)');
+      log(`starting the phone and installing the app… (1–3 minutes)${loginFrom}`);
       await wd.start(capabilities);
       // (enableMultiWindows is NOT used: it adds Android's own Back/Home/Recents buttons, which the explorer must never tap)
       // before logging in: the Login screen's own links (Forgot PIN, Sign up) - opened and recorded, nothing typed
@@ -987,7 +1019,8 @@ Panel.prototype.cloudSession = async function cloudSession(title, work, { preLog
         if (e.screen) {   // keep what the app showed, so a person can see why (codes are already blanked)
           fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(path.join(dir, 'login-failed.xml'), e.screen.split(secretValue).join('******'));
-          e.message += ` What the app showed is saved in ${path.join(dir, 'login-failed.xml')}.`;
+          const said = RUN.appMessage(e.screen);
+          e.message += `${said ? ` The app showed: "${said}" - check the test account and the test server before trying again (failed logins count towards the app's lock limit).` : ''} What the app showed is saved in ${path.join(dir, 'login-failed.xml')}.`;
         }
         throw e;
       }
@@ -1136,7 +1169,9 @@ Panel.prototype.offerFrameworkUpgrade = async function offerFrameworkUpgrade(roo
   try { const d = this.lastDoctor || await doctor.diagnose({ toolsDir: this.toolsDir() }); java = Number((/Java (\d+)/.exec((d.checks.find((x) => x.key === 'java') || {}).found || '') || [])[1]) || 17; } catch { /* default */ }
   const app = ((c.projects || [])[0] || {}).apps ? (c.projects[0].apps[0] || {}) : {};
   const r = upgradeFramework(root, generateStandardFramework({ clientName: c.name, clientId: c.id, javaVersion: java, app, environments: c.environments }));
-  this.post({ type: 'notice', text: `Framework updated to v${r.to}: ${r.updated.length} file(s) replaced${r.kept.length ? `; ${r.kept.length} file(s) you changed were kept (${r.kept.map((x) => x.split('/').pop()).join(', ')})` : ''}.` });
+  this.post({ type: 'notice', text: r.blocked
+    ? `Framework not updated: ${r.kept.map((x) => x.split('/').pop()).join(', ')} was changed by someone, and the framework files work together. The run goes on with the current framework; to update, undo those changes or apply v${r.to} by hand.`
+    : `Framework updated to v${r.to}: ${r.updated.length} file(s) replaced or added.` });
   return r;
 };
 
@@ -1870,6 +1905,14 @@ Object.assign(Panel.prototype.handlers, {
       r.artifacts = RUN.collectArtifacts(prep.cwd, started);
       // D66: keep the healing records and failure screens with the run (target/ is wiped by the next "mvn clean")
       try { r.evidence = keepEvidence(prep.cwd, dir, started); } catch { /* nothing to keep */ }
+      // 0.10.28: what the app itself said when a test failed (its error dialog), read from the saved screen
+      try {
+        for (const t of (r.tests || []).filter((x) => x.status === 'FAIL' && x.error)) {
+          const dump = ((r.evidence || {}).dumps || []).filter((n) => n.startsWith(`${t.method}-`)).sort().pop();
+          const said = dump && RUN.appMessage(fs.readFileSync(path.join(dir, 'dumps', dump), 'utf8'));
+          if (said) t.error.appSaid = said;
+        }
+      } catch { /* no screens kept */ }
       r.status = cancelled ? 'cancelled' : !parsed ? 'error' : parsed.totals.failed || parsed.config.length ? 'failed' : parsed.totals.total ? 'passed' : 'error';
       if (r.status === 'error') {
         const tail = fs.readFileSync(path.join(dir, 'maven.log'), 'utf8').split(/\r?\n/).filter((l) => /ERROR|BUILD FAILURE|Exception/.test(l)).slice(0, 12).join('\n');
@@ -1883,6 +1926,10 @@ Object.assign(Panel.prototype.handlers, {
           try { learnTunnelServers(ctx.dir, own); } catch { /* not kept */ }
           const hosts = RUN.tunnelUnreachable(own);
           if (hosts.length) r.networkProblem = { hosts, text: `The app on the cloud phone could not reach ${hosts.map((h) => h.host).join(', ')} through the tunnel: this computer cannot reach it either. Connect the VPN (or the network those servers are on), then run again. Failures in this run are probably caused by that, not by the app or the scripts.` };
+          else if (r.status === 'failed') {
+            const slow = RUN.tunnelNoAnswer(own);
+            if (slow.length) r.networkProblem = { hosts: slow, noAnswer: true, text: `The app's request(s) to ${slow.map((h) => h.host).join(', ')} reached the server through the tunnel but got no answer before the phone gave up (the app usually keeps showing a loading spinner). The server or its back-end was slow or not answering - check it (or try again later); the scripts are probably not the cause.` };
+          }
         }
       } catch { /* no tunnel log */ }
       r.linkedCases = rs.recordCaseResults(r);

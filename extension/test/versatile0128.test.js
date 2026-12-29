@@ -55,3 +55,16 @@ test('servers the cloud phone could not reach through the tunnel are named (VPN 
   assert.deepEqual(RUN.tunnelUnreachable(log), [{ host: '10.1.2.3:9911', count: 2 }, { host: 'uat.example.test:443', count: 1 }]);
   assert.deepEqual(RUN.tunnelUnreachable('INFO\tYou can start testing now'), []);
 });
+
+test('requests that reached the server but got no answer are named (server slow / login back-end down)', () => {
+  const log = 'INFO\tTunnel ID: 1\nERROR\tError Response context canceled for http request from host 10.1.2.3:9911\t{"tunnelID": "1"}\n';
+  assert.deepEqual(RUN.tunnelNoAnswer(log), [{ host: '10.1.2.3:9911', count: 1 }]);
+  assert.deepEqual(RUN.tunnelUnreachable(log), [], 'not a VPN problem: the server was reached');
+});
+
+test('the app\'s own error message on the failure screen is picked out', () => {
+  const xml = '<hierarchy><android.widget.TextView text="Iniciar sesión" /><android.widget.TextView text="Error" /><android.widget.TextView text="Something went wrong" /><android.widget.Button text="Ok" /></hierarchy>';
+  assert.equal(RUN.appMessage(xml), 'Error - Something went wrong');
+  assert.equal(RUN.appMessage('<hierarchy><android.widget.TextView text="PIN incorrecto. Le quedan 2 intentos" /></hierarchy>'), 'PIN incorrecto. Le quedan 2 intentos');
+  assert.equal(RUN.appMessage('<hierarchy><android.widget.TextView text="Enviar dinero" /></hierarchy>'), null);
+});

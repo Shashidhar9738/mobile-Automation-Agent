@@ -96,6 +96,10 @@ function generateStandardFramework(o) {
       `appium.url=${propEsc(o.appiumUrl || 'http://127.0.0.1:4723')}`,
       'appium.newCommandTimeout=120',
       'wait.seconds=15',
+      '# while the app shows a loading spinner a wait goes on, up to this many seconds in all (slow server / slow phone)',
+      'wait.busySeconds=120',
+      '# the app\'s own loader, when it is not a standard spinner (XPath), e.g. //*[@resource-id=\'com.example:id/loader\']',
+      'wait.busyXpath=',
       '# Self-healing (phase 2 - its review page is not in the agent yet). true = when a locator stops working, let the agent find the element again (logged for review)',
       'healing.enabled=false',
       'app.noReset=false',
@@ -546,9 +550,47 @@ public final class DriverManager {
 }
 `);
 
+  add(`src/test/java/${P}/locators/Busy.java`, `
+package ${base}.locators;
+
+import ${base}.config.Config;
+import ${base}.core.Platform;
+import io.appium.java_client.AppiumDriver;
+import org.openqa.selenium.By;
+import org.openqa.selenium.WebDriverException;
+import org.openqa.selenium.WebElement;
+
+/**
+ * Framework v8: is the app busy loading? True while a loading spinner is on the screen (Android ProgressBar, iOS
+ * activity indicator) or the element named by wait.busyXpath (an app's own loader), so waits go on while it shows.
+ */
+public final class Busy {
+
+    private Busy() {
+    }
+
+    public static boolean shown(AppiumDriver driver) {
+        String own = Config.get("wait.busyXpath", "");
+        By spinner = !own.isEmpty() ? By.xpath(own)
+            : By.className(Platform.current() == Platform.ANDROID ? "android.widget.ProgressBar" : "XCUIElementTypeActivityIndicator");
+        try {
+            for (WebElement e : driver.findElements(spinner)) {
+                if (e.isDisplayed()) {
+                    return true;
+                }
+            }
+        } catch (WebDriverException e) {
+            return false;
+        }
+        return false;
+    }
+}
+`);
+
   add(`src/test/java/${P}/locators/Locator.java`, `
 package ${base}.locators;
 
+import ${base}.config.Config;
 import ${base}.core.Platform;
 import io.appium.java_client.AppiumDriver;
 import java.time.Duration;
@@ -624,21 +666,37 @@ public final class Locator {
             throw new IllegalStateException("Element '" + name + "' has no locator for " + Platform.current() + ".");
         }
         int[] matched = {-1};
+        // framework v8: dynamic wait - while the app shows a loading spinner (a slow server, a slow phone) the wait goes
+        // on, up to wait.busySeconds in all; the normal wait starts again once the spinner is gone
+        long busyEnd = System.currentTimeMillis() + Config.getInt("wait.busySeconds", 120) * 1000L;
+        long waited = 0;
         try {
-            WebElement element = new WebDriverWait(driver, timeout)
-                .ignoring(StaleElementReferenceException.class)
-                .until(d -> {
-                    for (int i = 0; i < ways.size(); i++) {
-                        for (WebElement candidate : d.findElements(ways.get(i))) {
-                            if (candidate.isDisplayed()) {
-                                matched[0] = i;
-                                return candidate;
+            WebElement element = null;
+            while (element == null) {
+                long round = System.currentTimeMillis();
+                try {
+                    element = new WebDriverWait(driver, timeout)
+                        .ignoring(StaleElementReferenceException.class)
+                        .until(d -> {
+                            for (int i = 0; i < ways.size(); i++) {
+                                for (WebElement candidate : d.findElements(ways.get(i))) {
+                                    if (candidate.isDisplayed()) {
+                                        matched[0] = i;
+                                        return candidate;
+                                    }
+                                }
                             }
-                        }
+                            allowPermissionDialog(d);
+                            return null;
+                        });
+                } catch (TimeoutException slow) {
+                    waited += System.currentTimeMillis() - round;
+                    if (System.currentTimeMillis() >= busyEnd || !Busy.shown(driver)) {
+                        throw slow;
                     }
-                    allowPermissionDialog(d);
-                    return null;
-                });
+                    LOG.info("'{}' not there yet: the app is still loading (spinner shown), waiting longer ({} s so far)", name, waited / 1000);
+                }
+            }
             if (matched[0] > 0) {
                 LOG.warn("Element '{}': first locator {} did not match; found with fallback #{} {}. Please review this locator.",
                     name, ways.get(0), matched[0] + 1, ways.get(matched[0]));
@@ -1620,13 +1678,22 @@ function upgradeFramework(root, result) {
   const from = Number(marker.generatorVersion) || 0;
   if (from >= GENERATOR_VERSION) return { from, to: GENERATOR_VERSION, updated: [], kept: [] };
   let manifest = {}; try { manifest = JSON.parse(fs.readFileSync(mpath, 'utf8')); } catch { /* none */ }
-  const updated = []; const kept = [];
+  // all or nothing: the framework files depend on each other (BaseTest calls DriverManager.resetApp, Locator uses Busy),
+  // so when someone edited a file that would change, nothing is changed and those files are listed
+  const plan = []; const kept = [];
   for (const f of result.files) {
-    if (!isFrameworkFile(f.path) || !/\.java$/.test(f.path) || !manifest[f.path]) continue;
+    if (!isFrameworkFile(f.path) || !/\.java$/.test(f.path)) continue;
     const file = path.join(root, ...f.path.split('/'));
-    let cur; try { cur = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    if (cur === f.content) continue;
+    let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch { /* new in this version */ }
+    if (cur === null) { if (!manifest[f.path]) plan.push({ f, file }); continue; }   // removed on purpose earlier: stays removed
+    if (cur === f.content || !manifest[f.path]) continue;
     if (sha(cur) !== manifest[f.path]) { kept.push(f.path); continue; }
+    plan.push({ f, file });
+  }
+  if (kept.length) return { from, to: GENERATOR_VERSION, updated: [], kept, blocked: true };
+  const updated = [];
+  for (const { f, file } of plan) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, f.content);
     manifest[f.path] = sha(f.content);
     updated.push(f.path);
