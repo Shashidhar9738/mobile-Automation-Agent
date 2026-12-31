@@ -77,6 +77,22 @@ class WebDriver {
     return { currentPackage: await get('/appium/device/current_package'), currentActivity: await get('/appium/device/current_activity') };
   }
 
+  /** 0.10.29: a driver or provider command (e.g. "mobile: backgroundApp", LambdaTest hooks). */
+  async execute(script, args = []) { return this.call('POST', this.s('/execute/sync'), { script, args: Array.isArray(args) ? args : [args] }); }
+  /** 'PORTRAIT' | 'LANDSCAPE' */
+  async rotate(orientation) { await this.call('POST', this.s('/orientation'), { orientation }); }
+  async orientation() { try { return String(await this.call('GET', this.s('/orientation'))); } catch { return ''; } }
+  /** Send the app to the background for some seconds, then it comes back (Appium's mobile: backgroundApp). */
+  async background(seconds = 3) { await this.execute('mobile: backgroundApp', [{ seconds }]); }
+  /** Bring an app to the front (opens it again after a crash or after Back left it). */
+  async activate(appId) { await this.execute('mobile: activateApp', [{ appId, bundleId: appId }]); }
+  /** Close the app (and, with clear, wipe its data so it starts like a new install: Android only). */
+  async restartApp(appId, { clear = false } = {}) {
+    await this.execute('mobile: terminateApp', [{ appId, bundleId: appId }]).catch(() => {});
+    if (clear) await this.execute('mobile: clearApp', [{ appId }]).catch(() => {});
+    await this.activate(appId);
+  }
+
   async scroll(direction = 'down') {
     const r = await this.call('GET', this.s('/window/rect'));
     const x = Math.round(r.width / 2); const top = Math.round(r.height * 0.3); const bottom = Math.round(r.height * 0.75);

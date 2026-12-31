@@ -100,12 +100,13 @@
   const NAV = [
     ['Prerequisites', [['home', 'Getting started'], ['clients', 'Clients & apps'], ['framework', 'Automation framework'], ['setup', 'Computer setup'], ['cloud', 'Cloud devices'], ['ai', 'GitHub Copilot'], ['locatorforge', 'LocatorForge']]],
     ['Automate', [['fdoctor', 'Framework Doctor'], ['import', 'Import test cases'], ['cases', 'Test cases'], ['screen', 'Screen analyzer'], ['generator', 'Generate scripts'], ['review', 'Reviewer'], ['locators', 'Locator repository']]],
+    ['App Lab', [['labBug', 'Bug reproducer'], ['labCompare', 'Build compare'], ['labHunt', 'Bug hunter'], ['labNetwork', 'Network lab'], ['labLang', 'Language check']]],
     ['Run', [['execution', 'Run tests'], ['reports', 'Reports & history'], ...(PHASE2 ? [['healing', 'Self-healing']] : []), ['dashboard', 'Dashboard']]],
     ['Help', [['glossary', 'Words explained']]],
   ];
   // every menu group opens and closes; what a person opened or closed is remembered
   const groupOf = (id) => (NAV.find(([, items]) => items.some(([x]) => x === id)) || [])[0];
-  S.open = { Prerequisites: false, Automate: true, Run: true, Help: false, ...(saved.open || {}) };
+  S.open = { Prerequisites: false, Automate: true, 'App Lab': true, Run: true, Help: false, ...(saved.open || {}) };
   if (S.section !== 'home' && groupOf(S.section)) S.open[groupOf(S.section)] = true;
   const keepState = () => vscode.setState({ section: S.section, open: S.open });
   const PLANNED = {};
@@ -131,6 +132,7 @@
     S.leaveArmed = false;
     S.section = section || 'home'; if (!PHASE2 && S.section === 'healing') S.section = 'home'; if (groupOf(S.section)) S.open[groupOf(S.section)] = true; keepState(); render(); window.scrollTo(0, 0);
     if (S.section === 'cases') loadCases();
+    if (/^lab/.test(S.section)) { S.labLoading = true; loadLab(); }   // 0.10.29: fresh for the active client
     if ((S.section === 'setup' || S.section === 'screen') && !S.doctor) loadDoctor();
     if (S.section === 'healing') loadHeal();
     if (S.section === 'generator' && !S.cases) loadCases();
@@ -165,6 +167,7 @@
   const pages = {};
 
   pages.home = () => {
+    if (S.ver === undefined) { S.ver = null; call('versionCheck').then((v) => { S.ver = v; if (v && v.newer) render(); }).catch(() => {}); }
     const st = S.state; const c = st.client; const cp = S.copilot;
     const steps = [
       { done: !!c, title: 'Add a client', text: 'A client is the company or app you are testing for. Each client\'s settings are kept completely separate.', btn: c ? null : ['go', 'clients', 'Add a client'] },
@@ -177,11 +180,14 @@
     const next = steps.find((s) => !s.done && !s.soon && !s.optional) || steps.find((s) => !s.done && !s.soon);   // optional steps last (MAA-024)
     return `<h1>Getting started</h1>
       <p class="lead">This tool turns the test cases you already have into automated mobile tests. It reads your existing automation project, looks at your app\'s screens, writes Java + Appium test code, runs it, and shows why a test failed.</p>
+      ${S.ver && S.ver.newer ? `<div class="help warn"><b>A newer version is available: ${esc(S.ver.latest)}</b> (you have ${esc(S.ver.current)}). Update it from the Extensions view (VS Code) or Settings → Plugins (IntelliJ): many problems people report are already fixed there.</div>` : ''}
       ${next ? `<div class="help"><b>Your next step:</b> ${esc(next.title)}.</div>` : ''}
       <div class="card"><ol class="steps">${steps.map((s, i) => `<li>
         <span class="dot ${s.done ? 'ok' : s === next ? 'todo' : ''}">${s.done ? '✓' : i + 1}</span>
         <div><b>${esc(s.title)}</b> ${s.soon ? '<span class="badge">coming soon</span>' : ''}<p class="muted small">${esc(s.text)}</p></div>
         <div>${s.btn ? `<button class="btn ${s === next ? '' : 'secondary'}" data-go="${s.btn[1]}">${esc(s.btn[2])}</button>` : ''}</div></li>`).join('')}</ol></div>
+      <div class="card"><h3>Try it without your app</h3><p class="small">A demo client with LambdaTest's public sample app and four test cases: the whole flow (screens, scripts, runs, reports) in about 10 minutes, without VPN or test accounts. It uses the LambdaTest login of the client chosen now.</p><button class="btn secondary" data-act="demoCreate" ${S.busy ? 'disabled' : ''}>Create the demo client</button></div>
+      <div class="card"><h3>Something does not work?</h3><p class="small">Make a diagnostics file: versions, tools, the last runs and log lines - <b>no PINs, passwords or keys</b>. Send it to whoever helps you.</p><button class="btn secondary" data-act="diagnostics">Create the diagnostics file</button></div>
       <p class="muted small">New to these words? See <button class="btn link" data-go="glossary">Words explained</button>. Your settings are stored in <code>${esc(st.home)}</code> <button class="btn link" data-act="openHome">open folder</button></p>`;
   };
 
@@ -846,7 +852,7 @@
     const fields = Object.entries(c.fields).map(([k, v]) => `<tr><td data-css="width:24%"><b>${esc(c.labels[k] || k)}</b></td><td data-css="white-space:pre-wrap">${esc(v)}</td></tr>`).join('');
     const extra = Object.entries(c.extra || {}).map(([k, v]) => `<tr><td><b>${esc(k)}</b> <span class="muted small">(not used)</span></td><td data-css="white-space:pre-wrap">${esc(v)}</td></tr>`).join('');
     return `<div class="card"><div class="row" data-css="justify-content:space-between"><h3 data-css="margin:0">${esc(c.key)}</h3><button class="btn link" data-act="caseClose">close</button></div>
-      <p class="muted small">Exactly as in your file: ${esc(c.source.originalName)} › ${esc(c.source.sheet)} › row ${c.source.rows[0]}${c.source.rows[1] > c.source.rows[0] ? `–${c.source.rows[1]}` : ''}${c.history && c.history.length ? ` · changed ${c.history.length} time(s) since first import` : ''}</p>
+      <p class="muted small">${(c.source.rows || [])[0] ? `Exactly as in your file: ${esc(c.source.originalName)} › ${esc(c.source.sheet)} › row ${c.source.rows[0]}${c.source.rows[1] > c.source.rows[0] ? `–${c.source.rows[1]}` : ''}` : `Made in the agent (${esc(c.source.originalName || '')})`}${c.history && c.history.length ? ` · changed ${c.history.length} time(s) since first import` : ''}</p>
       ${caseScriptLine(c)}
       ${c.edited ? `<div class="help small"><b>Edited in the agent</b> on ${esc(new Date(c.edited.at).toLocaleString())}. Re-importing the file keeps your version.${c.edited.fileChanged ? ' <span class="warn-text">The file has a newer version of this test case too</span> — your version is still used.' : ''} <button class="btn link" data-act="caseRevert" data-key="${esc(c.key)}">use the file's version again</button></div>` : ''}
       ${caseDataForm(c)}
@@ -1061,7 +1067,8 @@
       ${r.styled ? '<p class="muted small">A copy of each properties file as it was before the first change is kept next to it as <code>.agent-backup</code>. New tests are listed in <code>AGENT.Generated.xml</code> next to your suites.</p>' : ''}
       ${w.team ? `<p class="small">${(w.team.merged || []).length ? `<b>Merged into the team's classes:</b> ${w.team.merged.map(esc).join('; ')}<br>` : ''}${w.team.suite ? `<b>Registered in</b> <code>${esc(w.team.suite.file)}</code>: ${w.team.suite.added.map(esc).join('; ') || 'already there'}` : ''}</p>` : ''}
       ${r.compile.ran && !r.compile.ok ? `<pre class="small" data-css="white-space:pre-wrap">${esc(r.compile.output)}</pre>` : ''}
-      <ul class="clean small">${r.cases.map((c) => `<li>${esc(c.id)} → <code>${esc(c.testClass.split('.').pop())}.${esc(c.method)}()</code> ${c.draft ? '<span class="badge warn">draft</span>' : '<span class="badge ok">ready</span>'}</li>`).join('')}</ul></div>`;
+      <ul class="clean small">${r.cases.map((c) => `<li>${esc(c.id)} → <code>${esc(c.testClass.split('.').pop())}.${esc(c.method)}()</code> ${c.draft ? '<span class="badge warn">draft</span>' : `<span class="badge ok">ready</span> ${r.compile.ok !== false ? `<button class="btn link" data-act="genTry" data-test="${esc(c.testClass)}#${esc(c.method)}" ${S.busy ? 'disabled' : ''}>Try it now</button>` : ''}`}</li>`).join('')}</ul>
+      ${r.cases.some((c) => !c.draft) && r.compile.ok !== false ? '<p class="muted small"><b>Try it now</b> runs that one test straight away on the device of your last run. If an element is not found, the run page shows what was on the screen instead, to pick as its new locator.</p>' : ''}</div>`;
   }
 
   // ---------------------------------------------------------------- self-healing review (C33)
@@ -1159,6 +1166,9 @@
         <p class="small">Choose the test case and press <b>Record</b>: the agent starts the emulator, Appium and the app when needed and shows the app's screen here. Then do the test here: tap elements (in the list or on the screenshot), type, Back, Enter, Scroll. Each action becomes a step and its element is saved and linked. <b>Stop and use</b> makes them the test case's steps and generates its script. A typed value is kept for the test; for a PIN, password or OTP type <code>env:NAME</code> (the value itself is never kept).</p>
         <div class="row"><select id="recCase" aria-label="Test case to record" data-css="max-width:420px">${cs.map((x) => `<option value="${esc(x.key)}" ${pre && x.key === pre.key ? 'selected' : ''}>${esc(x.id)} — ${esc(x.title.slice(0, 70))}${x.recorded ? ' (recorded)' : ''}</option>`).join('')}</select>
         <button class="btn" data-act="recStart" ${S.busy || !cs.length ? 'disabled' : ''}>● Record</button></div>
+        <p class="small"><b>Or record a brand-new test</b> — for manual testers: no test case or code needed. Name it, press Record, do the test on the phone here, and press <b>✓ check it is shown</b> next to what should appear. The agent writes the test case, its test data and the script.</p>
+        <div class="row"><input type="text" id="recNewTitle" placeholder="e.g. Send money to a saved contact" maxlength="120" data-css="max-width:420px" aria-label="Name of the new test" />
+        <button class="btn secondary" data-act="recStartNew" ${S.busy ? 'disabled' : ''}>● Record a new test</button></div>
         ${done.length ? `<details><summary class="small">${done.length} test case(s) use recorded steps</summary><ul class="clean small">${done.map((x) => `<li>${esc(x.id)}: ${x.recorded} step(s) <button class="btn link" data-act="recClear" data-key="${esc(x.key)}">use the sheet's steps again</button></li>`).join('')}</ul></details>` : ''}</div>`;
     }
     return `<div class="card" data-css="border-color:var(--bad, #c33)"><h3><span class="badge bad">● Recording</span> ${esc(R.caseId)} — ${esc(R.title.slice(0, 80))}</h3>
@@ -1221,7 +1231,7 @@
           <div class="table-wrap" data-css="max-height:900px;overflow:auto"><table class="small"><tr><th></th><th>Element</th><th>Best way to find it</th></tr>
           ${els.map((e) => { const best = e.locators[0]; const alt = e.locators.slice(1);
             return `<tr><td><input type="checkbox" data-cap="${e.index}" ${S.capSel.has(e.index) ? 'checked' : ''} aria-label="Save ${esc(e.label)}"></td>
-              <td><b>${esc(e.label)}</b>${e.aiNamed ? ' <span class="badge">Copilot</span>' : ''} <button class="btn link" data-act="elTap" data-i="${e.index}" ${S.busy || !e.bounds ? 'disabled' : ''} title="Tap this element on the device">tap</button><br><span class="muted">${esc(e.kind)}${e.enabled ? '' : ' · disabled'}${e.nearbyLabel ? ` · next to "${esc(e.nearbyLabel)}"` : ''}</span></td>
+              <td><b>${esc(e.label)}</b>${e.aiNamed ? ' <span class="badge">Copilot</span>' : ''} <button class="btn link" data-act="elTap" data-i="${e.index}" ${S.busy || !e.bounds ? 'disabled' : ''} title="Tap this element on the device">tap</button>${S.rec ? ` <button class="btn link" data-act="elCheck" data-i="${e.index}" ${S.busy ? 'disabled' : ''} title="Add a step that checks this element is shown (nothing is tapped)">✓ check it is shown</button>` : ''}<br><span class="muted">${esc(e.kind)}${e.enabled ? '' : ' · disabled'}${e.nearbyLabel ? ` · next to "${esc(e.nearbyLabel)}"` : ''}</span></td>
               <td>${best ? `<code>${esc(best.java)}</code> ${best.unique ? '<span class="badge ok">unique</span>' : `<span class="badge warn">matches ${best.matches}</span>`}${best.stable ? '' : ' <span class="badge warn">text may change</span>'}` : '<span class="badge bad">no locator</span>'}
               ${alt.length ? `<details><summary>${alt.length} more way(s)</summary>${alt.map((l) => `<div><code>${esc(l.java)}</code> ${l.unique ? '' : `(matches ${l.matches})`}</div>`).join('')}</details>` : ''}</td></tr>`; }).join('')}
           </table></div></div></div>${langCard()}`;
@@ -1455,11 +1465,19 @@
       <div class="row">${running ? `<button class="btn" data-act="runStop">Stop the run</button><span class="badge warn">running…</span>${onCloud && CL.provider ? ` <button class="btn link" data-act="runWatch">watch it live on ${esc(CL.provider === 'lambdatest' ? 'LambdaTest' : CL.provider === 'browserstack' ? 'BrowserStack' : 'Sauce Labs')}</button>` : ' <span class="muted small">it runs in the emulator window (or on the connected phone)</span>'}` : `<button class="btn" data-act="runStart" ${S.busy || !P.maven ? 'disabled' : ''}>Run now</button>`}
       ${S.runCommand ? `<span class="muted small">Command: <code>${esc(S.runCommand)}</code></span>` : ''}</div>
       <pre id="runLog" class="small log">${esc((S.runLog || []).join('\n')) || 'The live log appears here.'}</pre></div>`;
-    return `${intro}${unreviewed}${where}${ready}${what}${settings}${go}`;
+    const more = onCloud ? `<details class="card"><summary><b>Run on several devices</b> <span class="muted small">the same tests on other phones, one after another</span></summary>
+      <p class="small">One device per line: name, then the Android version (as on the Cloud devices page). The device above runs first.</p>
+      <textarea id="runDevices" rows="4" class="small" placeholder="Galaxy S24, 14&#10;Pixel 8, 14&#10;Galaxy A54, 13">${esc(S.runDevices || '')}</textarea>
+      <div class="row"><button class="btn secondary" data-act="runMatrix" ${S.busy || running ? 'disabled' : ''}>Run on all these devices</button><span class="muted small">Uses your cloud minutes for every device. The results appear side by side on Reports & history.</span></div></details>` : '';
+    const ci = `<details class="card"><summary><b>Run every night on a build server</b> <span class="muted small">Jenkins or GitHub Actions</span></summary>
+      ${S.ci ? `<p class="small">${esc(S.ci.note || '')}</p><h4>Jenkinsfile</h4><pre class="small">${esc(S.ci.jenkins)}</pre><button class="btn secondary" data-act="ciAdd" data-kind="jenkins">Add the Jenkinsfile to the project</button>
+        <h4>GitHub Actions</h4><pre class="small">${esc(S.ci.gha)}</pre><button class="btn secondary" data-act="ciAdd" data-kind="gha">Add the GitHub Actions file to the project</button>`
+        : '<p class="small">A pipeline file that runs this project\'s tests every night on the cloud devices, with the results and failure screens kept.</p><button class="btn secondary" data-act="ciPreview">Show the pipeline files</button>'}</details>`;
+    return `${intro}${unreviewed}${where}${ready}${what}${settings}${go}${more}${ci}`;
   };
 
   // ---------------------------------------------------------------- reports & history (C30, C34)
-  async function loadRuns(open) { try { S.runs = await call('runsList'); if (open) S.runDetail = await call('runDetail', { id: open }); } catch (e) { toast(e.message, true); } render(); }
+  async function loadRuns(open) { try { if (!S.jira) S.jira = await call('jiraGet').catch(() => ({})); if (S.matrix === undefined) S.matrix = await call('matrixLast').catch(() => null); S.runs = await call('runsList'); if (open) S.runDetail = await call('runDetail', { id: open }); } catch (e) { toast(e.message, true); } render(); }
   const RUN_BADGE = { passed: ['ok', 'Passed'], failed: ['bad', 'Failed'], error: ['bad', 'Did not run properly'], cancelled: ['', 'Stopped'], running: ['warn', 'Running'] };
   const TEST_BADGE = { PASS: ['ok', 'passed'], FAIL: ['bad', 'failed'], SKIP: ['warn', 'skipped'] };
   const dur = (ms) => (ms == null ? '—' : ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
@@ -1473,7 +1491,18 @@
       ${S.runs.map((r) => { const b = RUN_BADGE[r.running ? 'running' : r.status] || ['', r.status]; const t = r.totals; return `<tr class="${S.runDetail && S.runDetail.id === r.id ? 'sel' : ''}"><td>${esc(new Date(r.startedAt).toLocaleString())}</td>
         <td>${r.mode === 'cases' || r.mode === 'tests' ? `${r.selected} chosen test(s)${r.drafts ? ` <span class="badge warn" title="Drafts run on request">${r.drafts} draft</span>` : ""}` : `<code>${esc(r.suiteFile || '')}</code>${r.modules ? ` <span class="muted">· ${r.modules.length === 1 ? `module ${esc(r.modules[0])}` : `${r.modules.length} modules`}</span>` : ''}`}</td><td><span class="badge ${b[0]}">${esc(b[1])}</span></td>
         <td>${t ? `${t.passed} ✓ · ${t.failed} ✗ · ${t.skipped} skipped` : '—'}</td><td>${dur(r.durationMs)}</td><td><button class="btn link" data-act="runOpen" data-id="${esc(r.id)}">open</button>${r.running ? '' : ` · <button class="btn link" data-act="runReport" data-id="${esc(r.id)}" title="The run's report in your browser">report</button>`}</td></tr>`; }).join('')}</table></div>`;
-    return `${intro}${list}${S.runDetail ? runDetailCard(S.runDetail) : ''}`;
+    const J = S.jira || {}; const jc = J.cfg || {};
+    const jiraCard = `<details class="card"><summary><b>Jira</b> ${J.ready ? `<span class="badge ok">connected: ${esc(jc.project)}</span>` : '<span class="muted small">create bugs from failed tests in one click</span>'}</summary>
+      <div class="grid2 small"><label class="field"><span>Jira site</span><input id="jiraSite" value="${esc(jc.site || '')}" placeholder="yourcompany.atlassian.net"></label>
+      <label class="field"><span>Your Jira e-mail</span><input id="jiraEmail" value="${esc(jc.email || '')}"></label>
+      <label class="field"><span>Project key</span><input id="jiraProject" value="${esc(jc.project || '')}" placeholder="QA"></label>
+      <label class="field"><span>Issue type</span><input id="jiraType" value="${esc(jc.issueType || 'Bug')}"></label>
+      <label class="field"><span>Labels (optional)</span><input id="jiraLabels" value="${esc(jc.labels || '')}" placeholder="mobile automation"></label>
+      <label class="field"><span>API token ${J.ready ? '(saved - leave empty to keep it)' : ''}</span><input id="jiraToken" type="password" autocomplete="off"><small>id.atlassian.com → Security → API tokens. Kept in secure storage, never in a file.</small></label></div>
+      <button class="btn" data-act="jiraSave" ${S.busy ? 'disabled' : ''}>Save and check</button></details>`;
+    const M = S.matrix;
+    const matrixCard = M ? `<div class="card table-wrap"><h3>Last run on several devices</h3><table class="small"><tr><th>Test</th>${M.cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr>${Object.entries(M.rows).map(([t, v]) => `<tr><td><code>${esc(t)}</code></td>${M.cols.map((c) => { const st = v[c]; return `<td>${st ? `<span class="badge ${st === 'PASS' ? 'ok' : st === 'UNSTABLE' ? 'warn' : st === 'SKIP' ? 'warn' : 'bad'}">${esc(st === 'PASS' ? 'passed' : st === 'FAIL' ? 'failed' : st.toLowerCase())}</span>` : '<span class="muted">-</span>'}</td>`; }).join('')}</tr>`).join('')}</table></div>` : '';
+    return `${intro}${matrixCard}${list}${jiraCard}${S.runDetail ? runDetailCard(S.runDetail) : ''}`;
   };
   function runDetailCard(r) {
     const b = RUN_BADGE[r.running ? 'running' : r.status] || ['', r.status]; const t = r.totals;
@@ -1494,11 +1523,12 @@
         ${r.sensitiveConfirmed ? `<p class="muted small">Sensitive tests confirmed by you before the run: ${r.sensitiveConfirmed.map(esc).join(', ')}</p>` : ''}</div>
       ${fails.length || r.problem ? `<div class="row"><button class="btn secondary" data-act="runCopilotExplain" data-id="${esc(r.id)}" ${S.busy ? 'disabled' : ''}>Ask Copilot why it failed</button><span class="muted small">errors and log lines only, PINs/codes masked — suggestions only</span></div>` : ''}
       ${(S.explain || {})[r.id] ? explainList(S.explain[r.id]) : ''}
+      ${groupsCard(r)}
       ${fails.length ? `<h3>Why tests failed</h3>${fails.map((x) => `<div class="card"><b>${esc(x.caseId || '')}</b> <code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code> ${x.description ? `<span class="muted small">${esc(x.description)}</span>` : ''}
         ${x.error && x.error.appSaid ? `<p><span class="badge bad">The app showed</span> <b>${esc(x.error.appSaid)}</b> <span class="small muted">(on the screen when the test failed: the app or its server said no, not the script)</span></p>` : ''}
         ${x.error && x.error.plain ? `<p><b>${esc(x.error.plain.text)}</b> <span class="small">${esc(x.error.plain.hint)}</span>${x.retried ? ' <span class="badge">retried once</span>' : ''}</p>` : ''}
-        <p class="small${x.error && x.error.plain ? ' muted' : ''}"><b>${esc(x.error ? x.error.type.split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>${prevCode(r, x)}${x.error && x.error.stack ? `<details><summary class="small">technical details</summary><pre class="small" data-css="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(x.error.stack)}</pre></details>` : ''}</div>`).join('')}` : ''}
-      ${tests.length ? `<div class="card table-wrap"><table class="small"><tr><th>Test case</th><th>Test method</th><th>Result</th><th>Time</th></tr>${tests.map((x) => { const tb = TEST_BADGE[x.status] || ['', x.status]; return `<tr><td>${esc(x.caseId || '—')}</td><td><code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code></td><td><span class="badge ${tb[0]}">${tb[1]}</span></td><td>${dur(x.durationMs)}</td></tr>`; }).join('')}</table></div>` : ''}
+        <p class="small${x.error && x.error.plain ? ' muted' : ''}"><b>${esc(x.error ? x.error.type.split('.').pop() : 'Failed')}</b>: ${esc(x.error ? x.error.message : '')}</p>${prevCode(r, x)}${failTools(r, x)}${x.error && x.error.stack ? `<details><summary class="small">technical details</summary><pre class="small" data-css="white-space:pre-wrap;max-height:300px;overflow:auto">${esc(x.error.stack)}</pre></details>` : ''}</div>`).join('')}` : ''}
+      ${tests.length ? `<div class="card table-wrap"><table class="small"><tr><th>Test case</th><th>Test method</th><th>Result</th><th>Time</th></tr>${tests.map((x) => { const tb = x.unstable ? ['warn', x.status === 'PASS' ? 'passed (unstable)' : 'failed, then passed'] : (TEST_BADGE[x.status] || ['', x.status]); return `<tr><td>${esc(x.caseId || '—')}</td><td><code>${esc(x.className.split('.').pop())}.${esc(x.method)}</code></td><td><span class="badge ${tb[0]}">${tb[1]}</span></td><td>${dur(x.durationMs)}</td></tr>`; }).join('')}</table></div>` : ''}
       <h3>Reports, screenshots and logs</h3><div class="card small">
         ${A.html.length ? `<p>Reports made by the run: ${A.html.filter((h) => !/[\/]old[\/]/.test(h.file)).map((h) => `<button class="btn link" data-act="runArtifact" data-id="${esc(r.id)}" data-file="${esc(h.file)}">${esc(h.kind)}: ${esc(h.file.split('/').pop())}</button>`).join(' ')}</p>` : '<p class="muted">The run produced no HTML report.</p>'}
         ${A.allureResults ? `<p>Allure results are in <code>${esc(A.allureResults)}</code>. To see the Allure report run <code>allure serve ${esc(A.allureResults)}</code> in the project (needs the Allure command-line tool).</p>` : ''}
@@ -1508,6 +1538,31 @@
         ${S.runShot ? `<img src="${S.runShot}" alt="screenshot" data-css="max-width:320px;border:1px solid var(--vscode-panel-border)">` : ''}
         <details><summary>Log (last ${Math.min(400, r.logLines)} of ${r.logLines} lines)</summary><pre class="small log">${esc(r.logTail)}</pre></details>
         <button class="btn secondary" data-act="runLogOpen" data-id="${esc(r.id)}">Open the full log</button></div>`;
+  }
+
+  // 0.10.29: per failed test - what is on the screen instead of a missing element, and a Jira bug
+  function failTools(r, x) {
+    const k = `${x.className}#${x.method}`; const F = (S.fix || {})[`${r.id}|${k}`]; const J = S.jira || {};
+    const missing = x.error && x.error.plain && /not found|did not appear/.test(x.error.plain.text);
+    let fix = '';
+    if (missing && !F) fix = `<button class="btn link small" data-act="fixSuggest" data-id="${esc(r.id)}" data-test="${esc(k)}">What is on the screen instead?</button>`;
+    if (F) {
+      fix = F.why ? `<p class="small muted">${esc(F.why)}</p>` : `<div class="small"><b>The test looked for "${esc(F.name)}". On the failure screen:</b><ul class="clean">${F.candidates.map((c, i) => `<li><span class="badge">${esc(c.kind)}</span> <b>${esc(c.label || '(no label)')}</b> <code>${esc((c.locators[0] || {}).strategy || '')}=${esc((c.locators[0] || {}).value || '')}</code> <button class="btn link" data-act="fixApply" data-id="${esc(r.id)}" data-test="${esc(k)}" data-i="${i}">Use this for "${esc(F.name)}"</button></li>`).join('')}</ul></div>`;
+    }
+    const jira = x.jira ? `<span class="badge ok">Jira ${esc(x.jira)}</span>` : `<button class="btn link small" data-act="jiraBug" data-id="${esc(r.id)}" data-test="${esc(k)}">${J.ready ? 'Create a Jira bug' : 'Bug text to paste in Jira'}</button>`;
+    const text = (S.bugText || {})[`${r.id}|${k}`];
+    const video = x.video ? `<button class="btn link small" data-act="runVideo" data-id="${esc(r.id)}" data-test="${esc(k)}">▶ Watch the video (LambdaTest)</button>` : '';
+    return `<div class="row small">${video}${fix}${jira}</div>${text ? `<textarea class="small" rows="9" readonly data-css="width:100%">${esc(text)}</textarea><p class="muted small">Select the text and copy it into a new Jira bug. Set up Jira on the Reports page to create bugs in one click (with the screenshot).</p>` : ''}`;
+  }
+
+  // 0.10.29: failures grouped by cause, and the tests that turned out unstable
+  function groupsCard(r) {
+    const G = r.failureGroups || [];
+    const many = G.length > 1 || (G[0] && G[0].tests.length > 1);
+    const un = (r.unstable || []).length ? `<div class="help warn"><b>Unstable, not broken:</b> ${r.unstable.map(esc).join(', ')} failed and then passed when run once more by itself. Usually timing or test data: worth a longer wait, not a bug report.</div>` : '';
+    const again = Array.isArray(r.autoRetry) && !(r.unstable || []).length ? `<p class="muted small">${r.autoRetry.length} test(s) that failed in a way that is often timing were run once more by themselves (see the next run).</p>` : '';
+    if (!many) return un + again;
+    return `<h3>Failures by cause</h3><div class="card">${r.headline ? `<p><b>${esc(r.headline)}</b></p>` : ''}<table class="small"><tr><th>Cause</th><th>Tests</th><th>What to do</th></tr>${G.map((g) => `<tr><td><b>${esc(g.title)}</b></td><td>${g.tests.length}<div class="muted">${g.tests.slice(0, 6).map(esc).join(', ')}${g.tests.length > 6 ? '…' : ''}</div></td><td>${esc(g.hint || '')}</td></tr>`).join('')}</table></div>${un}${again}`;
   }
 
   // D66: the code of the last run where this test passed, next to the failed one
@@ -1636,6 +1691,100 @@
         <div class="card"><h3>Unstable (flaky)</h3><p class="muted small">Passed and failed in recent runs without changes — often timing or test-data problems.</p>${D.flaky.length ? `<ul class="clean small">${D.flaky.map((f) => `<li><b>${esc(f.id)}</b> <code>${esc(f.pattern)}</code></li>`).join('')}</ul>` : '<p class="muted small">None found.</p>'}</div>
       </div>
       <div class="row"><button class="btn secondary" data-go="reports">Reports & history</button><button class="btn secondary" data-go="execution">Run tests</button><button class="btn link" data-act="dashReload">refresh</button></div>`;
+  };
+
+  // ---------------------------------------------------------------- 0.10.29 App Lab
+  function loadLab() { call('labState').then((r) => { S.lab = { ...(S.lab || {}), st: r }; render(); }).catch((e) => toast(e.message, true)); }
+  const gradeBadge = (g) => `<span class="badge ${g === 'good' ? 'ok' : g === 'warn' ? 'warn' : 'bad'}">${g === 'good' ? 'OK' : g === 'warn' ? 'Check' : 'Problem'}</span>`;
+  function labHead(title, lead) {
+    const L = S.lab && S.lab.st;
+    const cloud = L && L.cloud ? `<span class="badge">${esc(L.cloud.provider)} · ${esc(L.cloud.device)}</span>` : '<span class="badge warn">no cloud phone set up — Cloud devices page</span>';
+    const stop = S.busy && S.labRunning ? ' <button class="btn secondary" data-act="labStop">■ Stop after this step</button>' : '';
+    return `<h1>${esc(title)}</h1><p class="lead">${lead}</p><p class="small">${cloud}${stop}</p>`;
+  }
+  function labRuns(kind) {
+    const L = S.lab && S.lab.st; const runs = ((L && L.runs) || []).filter((r) => r.kind === kind);
+    if (!runs.length) return '';
+    return `<details><summary class="small">Earlier runs (${runs.length})</summary><table class="small">${runs.map((r) => `<tr><td>${gradeBadge(r.grade)}</td><td>${esc(new Date(r.at).toLocaleString())}</td><td>${esc(r.summary)}</td><td>${r.report ? `<button class="btn link" data-act="labOpen" data-file="${esc(r.report)}">open report</button>` : ''}</td></tr>`).join('')}</table></details>`;
+  }
+  function labNeedState() { if (!S.lab || !S.lab.st) { if (!S.labLoading) { S.labLoading = true; loadLab(); } return '<div class="empty"><span class="spinner"></span></div>'; } S.labLoading = false; return ''; }
+  const recOptions = (id, sel, dir) => `<select id="${id}" data-css="max-width:460px">${((S.lab.st.recordings) || []).map((r, i) => `<option value="${esc(r.dir)}" ${(dir ? r.dir === dir : sel === i) ? 'selected' : ''}>${esc(r.name)} — ${r.screens} screen(s)</option>`).join('')}</select>`;
+
+  pages.labBug = () => {
+    const wait = labNeedState(); const B = (S.lab && S.lab.bug) || {};
+    const head = labHead('Bug reproducer', 'Paste a bug report or a Jira ticket. The agent follows its steps on the cloud phone and tells you whether the bug shows, with a screenshot of every step. A reproduced bug becomes a regression test in one click.');
+    if (wait) return head + wait;
+    const r = B.result;
+    return `${head}
+      <div class="card"><label class="field"><span>The bug (steps to reproduce, expected, actual)</span><textarea id="labBugText" rows="10" placeholder="Title: Send money shows an error for a new number&#10;Steps to reproduce:&#10;1. Tap Send money&#10;2. Enter mobile number 22200000001&#10;3. Enter amount 100&#10;4. Tap Next&#10;Expected: the review screen opens&#10;Actual: &quot;Something went wrong&quot; is shown">${esc(B.text || '')}</textarea></label>
+        <div class="row"><label class="small"><input type="checkbox" id="labBugLogin" ${B.login !== false ? 'checked' : ''}> Log in first (the bug happens after login)</label>
+        <label class="small"><input type="checkbox" id="labBugFinal"> Allow confirm / pay / send steps (test server only)</label></div>
+        <div class="row"><button class="btn secondary" data-act="labBugParse" ${S.busy ? 'disabled' : ''}>Check how the agent reads it</button><button class="btn" data-act="labBugRun" ${S.busy || !S.lab.st.cloud ? 'disabled' : ''}>Reproduce on the cloud phone</button></div></div>
+      ${B.parsed ? `<div class="card"><h3>How the agent reads it</h3><ol class="small">${B.parsed.plan.map((s) => `<li>${s.understood ? '✓' : '<span class="badge warn">not understood</span>'} ${esc(s.text)}</li>`).join('')}</ol>
+        <p class="small"><b>Expected:</b> ${esc(B.parsed.bug.expected || '—')} · <b>Actual:</b> ${esc(B.parsed.bug.actual || '—')}</p>${B.parsed.plan.some((s) => !s.understood) ? '<p class="small warn">Reword the steps marked "not understood" as "Tap …", "Enter … in …", "Check that … is shown", "Go back".</p>' : ''}</div>` : ''}
+      ${r ? `<div class="card"><h3>${gradeBadge(r.verdict.verdict === 'reproduced' ? 'bad' : r.verdict.verdict === 'blocked' ? 'warn' : 'good')} ${esc(r.verdict.verdict === 'reproduced' ? 'Reproduced' : r.verdict.verdict === 'blocked' ? 'Could not finish' : 'Not reproduced')}</h3><p>${esc(r.verdict.why)}</p>
+        <ol class="small">${r.steps.map((s) => `<li>${s.ok ? '✓' : '✗'} ${esc(s.text)} <span class="muted">${(s.ms / 1000).toFixed(1)} s</span>${s.error ? ` — <span class="bad">${esc(s.error)}</span>` : ''}${s.appSaid ? ` — the app showed “${esc(s.appSaid)}”` : ''}</li>`).join('')}</ol>
+        <div class="row"><button class="btn" data-act="labOpen" data-file="${esc(r.report)}">Open the report (screenshots)</button><button class="btn secondary" data-act="labBugCase" data-dir="${esc(r.dir)}" ${S.busy ? 'disabled' : ''}>Make it a regression test</button></div></div>` : ''}
+      ${labRuns('bug')}`;
+  };
+
+  pages.labCompare = () => {
+    const wait = labNeedState(); const head = labHead('What changed in the new build', 'Compare two recordings of the app — the old build and the new one. You see new, removed and changed screens, the locators that will break (with the fix, before any test fails) and draft test cases for the new screens. Make a recording with Cloud devices → "Explore the app" after uploading each build.');
+    if (wait) return head + wait;
+    const recs = S.lab.st.recordings.filter((r) => !r.loose); const R = (S.lab && S.lab.cmp) || null;
+    if (recs.length < 2) return `${head}<div class="help">You need two recordings of the app (one per build): on the Cloud devices page upload the build and press <b>Explore the app</b>. ${recs.length ? 'One recording is there; make another with the new build.' : 'No recordings yet.'}</div>${labRuns('compare')}`;
+    return `${head}<div class="card"><div class="grid2"><label class="field"><span>Old build (recorded first)</span>${recOptions('labOld', Math.min(1, recs.length - 1), (S.lab.cmpSel || [])[0])}</label><label class="field"><span>New build</span>${recOptions('labNew', 0, (S.lab.cmpSel || [])[1])}</label></div>
+        <button class="btn" data-act="labCompare" ${S.busy ? 'disabled' : ''}>Compare</button></div>
+      ${R ? `<div class="card"><h3>${R.summary.newScreens} new · ${R.summary.goneScreens} gone · ${R.summary.changedScreens} changed · ${R.summary.sameScreens} unchanged screen(s)</h3><button class="btn link" data-act="labOpen" data-file="${esc(R.report)}">open the report with screenshots</button></div>
+        ${R.heal.length ? `<div class="card"><h3>Locators that will break on the new build (${R.heal.length})</h3><table class="small"><tr><th></th><th>Element</th><th>Finds nothing now</th><th>Fix</th><th>Sure?</th></tr>${R.heal.map((h) => `<tr><td>${h.suggest.length ? `<input type="checkbox" data-heal="${esc(h.key)}" ${h.confidence >= 0.6 ? 'checked' : ''} aria-label="Fix ${esc(h.name)}">` : ''}</td><td><b>${esc(h.name)}</b><br><span class="muted">${esc(h.screen)}</span></td><td>${h.broken.map((x) => `<code>${esc(x.value)}</code>`).join('<br>')}</td><td>${h.suggest.length ? h.suggest.map((x) => `<code>${esc(x.strategy)}: ${esc(x.value)}</code>`).join('<br>') : '<span class="bad">gone from the screen</span>'}</td><td>${Math.round(h.confidence * 100)}%</td></tr>`).join('')}</table>
+          <button class="btn" data-act="labHeal" data-dir="${esc(R.dir)}" ${S.busy ? 'disabled' : ''}>Add the ticked fixes to the locator repository</button> <span class="muted small">The old locators stay; the new ones are added next to them.</span></div>` : '<div class="card small">✓ Every known locator still finds its element on the new build.</div>'}
+        ${R.drafts.length ? `<div class="card"><h3>Draft tests for the new screens (${R.drafts.length})</h3>${R.drafts.map((d) => `<div class="small"><label><input type="checkbox" data-draft="${esc(d.id)}" checked> <b>${esc(d.title)}</b></label> <span class="muted">${esc(d.steps.join(' → '))}</span></div>`).join('')}
+          <button class="btn secondary" data-act="labDrafts" data-dir="${esc(R.dir)}" ${S.busy ? 'disabled' : ''}>Add the ticked drafts to Test cases</button></div>` : ''}
+        ${R.screens.length ? `<div class="card"><h3>Changed screens</h3>${R.screens.map((x) => `<div class="small"><b>${esc(x.now)}</b>: ${x.changed.map((c) => `“${esc(c.from)}” → “${esc(c.to)}”`).concat(x.added.map((a) => `+ ${esc(a)}`), x.removed.map((a) => `− ${esc(a)}`)).join(' · ')}</div>`).join('')}</div>` : ''}` : ''}
+      ${labRuns('compare')}`;
+  };
+
+  pages.labHunt = () => {
+    const wait = labNeedState(); const H = (S.lab && S.lab.hunt) || null;
+    const head = labHead('Bug hunter', 'The agent explores the app by itself like a curious tester: taps what it has not tried, types odd values (empty, very long, emoji, symbols, negative), turns the phone, sends the app to the background and cuts the network. Crashes, frozen screens, error messages and developer text on screen are reported with the steps to get there. It never taps pay, confirm, send, delete or log out, and never submits a form.');
+    if (wait) return head + wait;
+    return `${head}<div class="card"><div class="row"><label class="field"><span>Minutes</span><input type="number" id="labHuntMin" min="1" max="30" value="${esc((S.lab.huntMin) || 5)}" data-css="max-width:90px"></label>
+        <label class="field"><span>Repeat a run (seed, optional)</span><input type="text" id="labHuntSeed" placeholder="e.g. 4711" data-css="max-width:120px"></label></div>
+        <div class="row"><label class="small"><input type="checkbox" id="labHuntLogin"> Log in first (hunt inside the app)</label><label class="small"><input type="checkbox" id="labHuntNet" ${S.lab.st.cloud && S.lab.st.cloud.netControl ? 'checked' : 'disabled'}> Also cut the network now and then${S.lab.st.cloud && !S.lab.st.cloud.netControl ? ' (LambdaTest only)' : ''}</label></div>
+        <button class="btn" data-act="labHunt" ${S.busy || !S.lab.st.cloud ? 'disabled' : ''}>Start hunting</button> <span class="muted small">Uses the cloud phone for the minutes chosen. Cancel any time from the notification.</span></div>
+      ${H ? `<div class="card"><h3>${H.findings.length ? `<span class="bad">${H.findings.length} problem(s) found</span>` : '<span class="ok">No problems found</span>'}</h3><p class="small muted">${H.actions} actions on ${H.screens} screens · seed ${esc(H.seed)}</p>
+        ${H.findings.map((f, i) => `<details ${i < 3 ? 'open' : ''}><summary><b>${esc(f.kind)}</b>: ${esc(f.message)}${f.times > 1 ? ` (seen ${f.times}×)` : ''}</summary><ol class="small">${f.trail.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></details>`).join('')}
+        <button class="btn" data-act="labOpen" data-file="${esc(H.report)}">Open the report (screenshots)</button></div>` : ''}
+      ${labRuns('hunt')}`;
+  };
+
+  pages.labNetwork = () => {
+    const wait = labNeedState(); const N = (S.lab && S.lab.net) || null;
+    const head = labHead('Network lab', 'Plays one test case several times on the cloud phone with network problems — the connection lost in the middle of the flow, no network at all, an unstable network — and tells you how the app copes: a clear message, a quiet recovery, an endless spinner, a general error or a crash. For a payment flow it warns when a lost connection could lead to a double transaction.');
+    if (wait) return head + wait;
+    const cs = S.lab.st.cases;
+    return `${head}<div class="card"><label class="field"><span>Test case to play</span><select id="labNetCase" data-css="max-width:460px">${cs.map((c) => `<option value="${esc(c.key)}" ${S.lab.netSel === c.key ? 'selected' : ''}>${esc(c.id)} — ${esc(c.title.slice(0, 70))}</option>`).join('')}</select></label>
+        <div class="row"><label class="field"><span>Lose the network at step (optional)</span><input type="number" id="labNetAt" min="1" placeholder="middle" data-css="max-width:100px"></label><label class="field"><span>For how many seconds</span><input type="number" id="labNetSec" min="3" max="60" value="10" data-css="max-width:90px"></label></div>
+        <div class="row"><label class="small"><input type="checkbox" id="labNetLogin" checked> Log in first (with the saved login)</label><label class="small"><input type="checkbox" id="labNetFinal"> Allow confirm / pay / send steps (test server only)</label></div>
+        <button class="btn" data-act="labNetwork" ${S.busy || !cs.length || !(S.lab.st.cloud && S.lab.st.cloud.netControl) ? 'disabled' : ''}>Run the network lab</button>${S.lab.st.cloud && !S.lab.st.cloud.netControl ? ' <span class="small warn">Needs LambdaTest (it switches the phone\'s network).</span>' : ''}</div>
+      ${N ? `<div class="card"><table class="small"><tr><th>Network</th><th>Result</th><th>Details</th></tr>${N.rows.map((r) => `<tr><td><b>${esc(r.title)}</b><br><span class="muted">${esc(r.explain)}</span></td><td>${gradeBadge(r.grade)} ${esc(r.verdict)}</td><td>${r.details.map(esc).join('<br>')}</td></tr>`).join('')}</table>
+        <button class="btn" data-act="labOpen" data-file="${esc(N.report)}">Open the report (screenshots)</button></div>` : ''}
+      ${labRuns('network')}`;
+  };
+
+  pages.labLang = () => {
+    const wait = labNeedState(); const R = (S.lab && S.lab.lang) || null;
+    const head = labHead('Language check', 'Reads every screen of a recording and lists what a user of the app\'s language would trip over: text left untranslated, mixed languages, developer text (%s, null, translation keys), text cut off with "…", and numbers or money written the other language\'s way. No phone needed.');
+    if (wait) return head + wait;
+    if (!S.lab.st.recordings.length) return `${head}<div class="help">No recorded screens yet: explore the app (Cloud devices) or capture screens in the Screen analyzer first.</div>`;
+    const names = { untranslated: 'Not translated', mixed: 'Mixed languages', placeholder: 'Developer text', cut: 'Cut off', format: 'Number / money format' };
+    return `${head}<div class="card"><div class="grid2"><label class="field"><span>Screens to check</span>${recOptions('labLangDir', 0, (S.lab.langSel || [])[0])}</label>
+        <label class="field"><span>The app's language</span><select id="labLangCode"><option value="">Find it from the screens</option>${[['es', 'Spanish'], ['en', 'English'], ['fr', 'French'], ['pt', 'Portuguese'], ['ar', 'Arabic']].map(([v, n]) => `<option value="${v}" ${(S.lab.langSel || [])[1] === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+        <button class="btn" data-act="labLang" ${S.busy ? 'disabled' : ''}>Check</button></div>
+      ${R ? `<div class="card"><h3>${R.findings.length ? `${R.findings.length} finding(s)` : 'Nothing to report'} on ${R.screens} screen(s) — ${esc(R.langName)} app</h3>
+        ${R.findings.length ? '' : '<p class="muted">No untranslated, developer or cut-off text was found.</p>'}<table class="small" ${R.findings.length ? '' : 'hidden'}><tr><th>Problem</th><th>Text</th><th>Why</th><th>Screen</th></tr>${R.findings.map((f) => `<tr><td>${esc(names[f.kind] || f.kind)}</td><td><b>${esc(f.text)}</b></td><td>${esc(f.why)}</td><td class="muted">${esc(f.screens.slice(0, 2).join(', '))}${f.screens.length > 2 ? ` +${f.screens.length - 2}` : ''}</td></tr>`).join('')}</table>
+        <button class="btn link" data-act="labOpen" data-file="${esc(R.report)}">open the report</button></div>` : ''}
+      ${labRuns('language')}`;
   };
 
   pages.glossary = () => `<h1>Words explained</h1><p class="lead">Short, plain explanations of the terms used in this tool.</p>
@@ -1900,7 +2049,46 @@
       case 'appInstall': { const x = b.dataset.i !== undefined && S.apps ? S.apps.apps[+b.dataset.i] : null;
         await act(async () => { const r = await call('screenInstall', { file: x ? x.file : null }); if (r.cancelled) return; if (r.apps && S.apps) S.apps.apps = r.apps;
           toast(`${r.package} ${r.versionName} installed on ${r.device}${r.opened ? ' and opened. Go to the screen you want, then press Capture.' : '. Open it on the device, then press Capture.'}`); }); break; }
+      // ---- 0.10.29 App Lab
+      case 'labOpen': await act(() => call('labOpen', { file: b.dataset.file })); break;
+      case 'labStop': call('labStop').then(() => toast('Stopping after the current step…')).catch(() => {}); break;
+      // (form values are read BEFORE act(): act re-renders the page, which would reset the fields)
+      case 'labBugParse': { const text = $('#labBugText').value; const login = $('#labBugLogin').checked;
+        await act(async () => { S.lab.bug = { ...(S.lab.bug || {}), text, login, parsed: null }; S.lab.bug.parsed = await call('labBugParse', { text }); }); break; }
+      case 'labBugRun': { const text = $('#labBugText').value; const login = $('#labBugLogin').checked; const allowFinal = $('#labBugFinal').checked;
+        S.lab.bug = { ...(S.lab.bug || {}), text, login }; S.labRunning = true;
+        await act(async () => { const r = await call('labBugRun', { text, login, allowFinal }); if (r.cancelled) return; S.lab.bug.result = r; loadLab(); }); S.labRunning = false; break; }
+      case 'labBugCase': await act(async () => { const r = await call('labBugToCase', { dir: b.dataset.dir }); S.cases = null; toast(`Added the regression test ${r.id} to Test cases. Generate its script on the Generate scripts page.`); }); break;
+      case 'labCompare': { const oldDir = $('#labOld').value; const newDir = $('#labNew').value;
+        await act(async () => { S.lab.cmp = await call('labCompare', { oldDir, newDir }); S.lab.cmpSel = [oldDir, newDir]; loadLab(); }); break; }
+      case 'labHeal': { const keys = [...document.querySelectorAll('[data-heal]')].filter((x) => x.checked).map((x) => x.dataset.heal); if (!keys.length) { toast('Tick the fixes to add first.', true); break; }
+        await act(async () => { const r = await call('labHealApply', { dir: b.dataset.dir, keys }); S.locs = null; toast(`${r.added} locator(s) added to the repository.`); }); break; }
+      case 'labDrafts': { const ids = [...document.querySelectorAll('[data-draft]')].filter((x) => x.checked).map((x) => x.dataset.draft); if (!ids.length) { toast('Tick the drafts to add first.', true); break; }
+        await act(async () => { const r = await call('labDraftsAdd', { dir: b.dataset.dir, ids }); S.cases = null; toast(`Added ${r.added.length} draft test case(s): ${r.added.join(', ')}.`); }); break; }
+      case 'labHunt': { const minutes = $('#labHuntMin').value; const seed = $('#labHuntSeed').value.trim(); const login = $('#labHuntLogin').checked; const network = $('#labHuntNet').checked;
+        S.lab.huntMin = minutes; S.labRunning = true;
+        await act(async () => { S.lab.hunt = await call('labHunt', { minutes, seed, login, network }); loadLab(); }); S.labRunning = false; break; }
+      case 'labNetwork': { const a = { caseKey: $('#labNetCase').value, dropAt: $('#labNetAt').value, seconds: $('#labNetSec').value, login: $('#labNetLogin').checked, allowFinal: $('#labNetFinal').checked };
+        S.lab.netSel = a.caseKey; S.labRunning = true;
+        await act(async () => { const r = await call('labNetwork', a); if (r.cancelled) return; S.lab.net = r; loadLab(); }); S.labRunning = false; break; }
+      case 'labLang': { const dir = $('#labLangDir').value; const lang = $('#labLangCode').value;
+        await act(async () => { S.lab.lang = await call('labLanguage', { dir, lang }); S.lab.langSel = [dir, lang]; loadLab(); }); break; }
       case 'elTap': await devAction({ kind: 'tap', index: +b.dataset.i }); break;
+      // 0.10.29: while recording, a check that an element is shown (no device action)
+      case 'elCheck': await act(async () => {
+        const e = S.cap && S.cap.elements.find((x) => x.index === +b.dataset.i);
+        const r = await call('screenAction', { kind: 'check', index: +b.dataset.i, screen: ($('#capScreen') && $('#capScreen').value.trim()) || S.capScreen || '', name: e ? (e.label || ((S.capAi && S.capAi.names[e.index]) || '')) : '' });
+        S.rec = r.recording || S.rec;
+      }, 'Check added.'); break;
+      case 'recStartNew': { const title = ($('#recNewTitle') && $('#recNewTitle').value.trim()) || '';
+        if (!title) { toast('Give the new test a name first, e.g. "Send money to a saved contact".', true); return; }
+        toast('Getting the device ready: the emulator, Appium and the app are started when needed (the first time takes 1–3 minutes)…');
+        await act(async () => {
+          const cloud = S.scrSrc === 'cloud';
+          S.rec = await call('recordStart', { newCase: title, cloud }); S.recCases = null;
+          S.cap = await call('screenCapture', { cloud }); S.capAi = null; S.capSel = new Set(S.cap.elements.filter((e) => e.label && e.locators.some((l) => l.unique)).map((e) => e.index));
+          if (!S.capScreenFixed) S.capScreen = (S.cap.device.currentActivity || '').replace(/^.*\./, '').replace(/Activity$/, '') || '';
+        }, 'Recording a new test. Use the app below like a tester: tap, type, Back, Scroll — and press "✓ check it is shown" next to what should appear.'); break; }
       case 'shotTap': { const r = b.getBoundingClientRect(); const k = b.naturalWidth / r.width;
         await devAction({ kind: 'tap', x: Math.round((ev.clientX - r.left) * k), y: Math.round((ev.clientY - r.top) * k) }); break; }
       case 'devType': { const t = $('#devText').value; if (!t) { toast('Type something first.', true); return; } await devAction({ kind: 'type', text: t }); const i = $('#devText'); if (i) i.value = ''; break; }
@@ -2044,6 +2232,32 @@
             S.runNeedsConfirm = null; S.runLog = []; S.runCommand = r.command; S.runActive = r.id; S.runs = null; S.dash = null;
           } catch (e) { if (/I confirm/.test(e.message)) { S.runNeedsConfirm = e.message; return; } throw e; }
         }); break; }
+      case 'genTry': await act(async () => {
+          try { const r = await call('genTry', { test: b.dataset.test }); S.runLog = []; S.runCommand = r.command; S.runActive = r.id; S.runs = null; S.dash = null; S.runDetail = null; S.runPlan = null; go('execution'); }
+          catch (e) { if (/I confirm/.test(e.message)) { toast(`${e.message} Open "Run tests", tick it there and run it.`, true); return; } throw e; }
+        }, 'Running the test…'); break;
+      case 'fixSuggest': await act(async () => { const k = `${b.dataset.id}|${b.dataset.test}`; S.fix = { ...(S.fix || {}), [k]: await call('runFixSuggest', { id: b.dataset.id, test: b.dataset.test }) }; }); break;
+      case 'fixApply': await act(async () => { const r = await call('runFixApply', { id: b.dataset.id, test: b.dataset.test, index: Number(b.dataset.i) }); S.locs = null; toast(`${r.added} locator(s) added for "${r.name}". Open Generate scripts, press Preview and Write again, then Try it now.`); }); break;
+      case 'jiraBug': await act(async () => {
+          const k = `${b.dataset.id}|${b.dataset.test}`;
+          if ((S.jira || {}).ready) { const r = await call('jiraBug', { id: b.dataset.id, test: b.dataset.test, create: true }); if (r.key) { toast(`Jira bug ${r.key} created.`); S.runDetail = await call('runDetail', { id: b.dataset.id }); } }
+          else { const r = await call('jiraBug', { id: b.dataset.id, test: b.dataset.test }); S.bugText = { ...(S.bugText || {}), [k]: r.plain }; }
+        }); break;
+      case 'jiraSave': { const a = { site: $('#jiraSite').value, email: $('#jiraEmail').value, project: $('#jiraProject').value, issueType: $('#jiraType').value, labels: $('#jiraLabels').value, token: $('#jiraToken').value };
+        await act(async () => { const r = await call('jiraSave', a); S.jira = await call('jiraGet'); toast(`Jira connected: ${r.project}.`); }); break; }
+      case 'runMatrix': { const text = $('#runDevices').value; S.runDevices = text;
+        const devices = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const [name, version] = l.split(','); return { name: name.trim(), version: (version || '').trim() }; });
+        const R = S.run; document.querySelectorAll('[data-rprop]').forEach((el) => { R.props[el.dataset.rprop] = el.value; });
+        const cur = (S.runPlan.suites || []).find((x) => x.file === R.suite); const first = (S.runPlan.cloud || {}).device || null;
+        await act(async () => {
+          const r = await call('runMatrix', { devices: first && first.name ? [first, ...devices] : devices, mode: R.mode, suiteFile: R.suite, modules: R.mode === 'suite' && R.mods && cur ? cur.modules.map((m) => m.name).filter((n) => R.mods.has(n)) : undefined, tests: R.mode === 'tests' ? [...R.tsel] : undefined, caseKeys: [...R.sel], props: R.props, confirmSensitive: !!($('#runConfirm') && $('#runConfirm').checked) });
+          S.runLog = []; S.runCommand = r.command; S.runActive = r.id; S.runs = null; S.dash = null; S.matrix = undefined;
+        }, 'Running on the first device…'); break; }
+      case 'ciPreview': await act(async () => { S.ci = await call('ciPreview'); }); break;
+      case 'runVideo': call('runVideo', { id: b.dataset.id, test: b.dataset.test }).then(() => toast('The video opened in your browser (LambdaTest keeps it for 30 days).')).catch((e) => toast(e.message, true)); break;
+      case 'ciAdd': await act(async () => { const r = await call('ciAdd', { kind: b.dataset.kind }); if (r.file) toast(`Written: ${r.file}`); }); break;
+      case 'demoCreate': await act(async () => { const r = await call('demoCreate'); S.state = await call('getState'); toast(`"${r.name}" created with ${r.cases} test cases. Next: Automation framework → create a standard framework.`); go('home'); }); break;
+      case 'diagnostics': await act(async () => { const r = await call('diagnostics'); toast(`Diagnostics file written: ${r.file}`); }); break;
       case 'runRetry': await act(async () => {
           const confirmSensitive = !!($('#runConfirm') && $('#runConfirm').checked);
           try {

@@ -22,6 +22,29 @@ Copilot**. No other AI subscription or key is needed.
 | Run tests | Pick test cases or a suite, a device (local or LambdaTest, with tunnel) and run with a live log |
 | Reports & history, Dashboard | Results, failure reasons, screenshots, pass rate, failing and unstable tests |
 
+### App Lab (0.10.29)
+
+| Page | What it does |
+|---|---|
+| Bug reproducer | Paste a bug report or a Jira ticket: the agent follows its steps on the cloud phone and says whether the bug shows (with a screenshot of every step). A reproduced bug becomes a regression test in one click |
+| Build compare | Compare two recordings of the app (old build, new build): new / removed / changed screens, the locators that will break with their fix (added only when you approve), draft test cases for new screens |
+| Bug hunter | The agent explores the app by itself for some minutes: taps, odd values, turning the phone, background, network cuts. Crashes, frozen screens, error messages and developer text are reported with the steps to get there. Never pays, confirms, sends, deletes, logs out or submits a form |
+| Network lab | Plays a test case with the network lost mid-flow, switched off, and unstable (LambdaTest), and says how the app copes, including the double-transaction risk on payment steps |
+| Language check | Untranslated text, mixed languages, developer text (%s, null, keys), text cut off, number and money formats — from recordings, no phone needed |
+| Record a new test (Screen analyzer) | A manual tester uses the phone from the panel; taps, typing and "✓ check it is shown" become a new test case, its test data and its script |
+
+### Everyday improvements (0.10.29)
+
+| Where | What changed |
+|---|---|
+| Run tests | Before a run: a warning when the last runs failed at login with the app's own error (another PIN attempt may lock the test account), when the app's servers are not reachable (VPN off), or when the computer is low on memory |
+| Run tests | Failures that look like timing (element late or not found) run once more by themselves; a test that then passes is marked **unstable**, not failed. Never for money, account or login tests, a failed check or the app's own error |
+| Reports & history | **Failures by cause**: "12 of 14 failures have one cause", with one thing to do per cause |
+| Reports & history | Per failed test: the **LambdaTest video**, **what is on the screen instead** of a missing element (pick it as its new locator), and a **Jira bug** in one click (steps, expected, actual, the app's message, device, screenshot), or the text to paste |
+| Generate scripts | **Try it now**: run a freshly generated test straight away on the device of your last run |
+| Run tests | **Run on several devices** one after another, results side by side; **Jenkins / GitHub Actions** pipeline files to run every night |
+| Getting started | A **demo client** with LambdaTest's sample app (the whole flow without VPN or test accounts), a **diagnostics file** without secrets, and a notice when a newer version is available |
+
 ## Getting started
 
 1. Open the **Mobile Agent** view (status bar, or the command **Mobile Automation Agent: Open**).
@@ -39,7 +62,9 @@ Copilot**. No other AI subscription or key is needed.
 - Your team's project is only read, unless you approve a change; every change keeps a backup and can be undone.
 - PINs, passwords and access keys are kept in VS Code's secure storage or as `env:NAME` references, never written into
   generated code or logs.
-- Nothing is sent anywhere except to GitHub Copilot (through VS Code) and to the cloud device service you configure.
+- Nothing is sent anywhere except to GitHub Copilot (through VS Code), the cloud device service you configure, Jira
+  when you set it up and press "Create a Jira bug", and once a day the extension's own name to the VS Code Marketplace
+  to look for a newer version (switch off with the setting `mobileAgent.checkForUpdates`).
 
 ## IntelliJ IDEA
 

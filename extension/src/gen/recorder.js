@@ -28,6 +28,7 @@ function stepText(s) {
   switch (s.kind) {
     case 'tap': return s.name ? `Tap "${quote(s.name)}"` : '';
     case 'type': return s.name ? `Enter a value in "${quote(s.name)}"` : 'Enter a value';
+    case 'check': return s.name ? `Check that "${quote(s.name)}" is shown` : '';   // 0.10.29
     case 'back': return 'Press Back';
     case 'enter': return 'Press Enter';
     case 'scrollDown': return 'Scroll down';

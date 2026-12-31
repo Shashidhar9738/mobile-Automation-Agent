@@ -7,7 +7,7 @@
     "theme": "dark"
   },
   "description": "Turns your existing test cases into Java + Appium mobile automation: understands your current framework, finds screen elements, generates scripts, runs them. Uses your existing GitHub Copilot.",
-  "version": "0.10.28",
+  "version": "0.10.29",
   "publisher": "ShashidharYadala",
   "license": "MIT",
   "repository": {
@@ -104,6 +104,11 @@
           "type": "boolean",
           "default": true,
           "description": "Open the Mobile Automation Agent panel automatically the first time after the extension is installed or updated."
+        },
+        "mobileAgent.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "description": "Once a day, ask the VS Code Marketplace whether a newer version of the agent exists (only the extension name is sent) and show a notice in the panel."
         }
       }
     },

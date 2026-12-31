@@ -60,6 +60,7 @@ const { LocatorRepo, SOURCES, humanize } = require('./gen/locatorRepo');
 const { learnStyle } = require('./gen/styleLearner');
 const { generateStyled } = require('./gen/styledCodegen');
 const RUN = require('./run/runner');
+const INSIGHT = require('./run/insights');
 const REPORT = require('./run/report');
 const { RunStore } = require('./run/runStore');
 const CODEHIST = require('./run/codeHistory');
@@ -419,7 +420,7 @@ Panel.prototype.handlers = {
       key: c.key, id: c.id, title: c.fields.title || c.fields.description || '', module: c.fields.module || '', subModule: c.fields.subModule || '',
       priority: c.fields.priority || '', type: c.fields.type || c.fields.polarity || '', platform: c.fields.platform || '',
       steps: c.steps.length, hasExpected: !!c.fields.expected, data: c.data ? { mobile: !!c.data.mobile_number, pin: !!c.data.pin, amount: !!c.data.amount } : null, edited: !!c.edited, status: c.status, statusNote: c.statusNote || '', missingInSource: !!c.missingInSource,
-      existing: c.existingAutomation ? c.existingAutomation.length : 0, source: `${c.source.originalName} › ${c.source.sheet} › row ${c.source.rows[0]}`,
+      existing: c.existingAutomation ? c.existingAutomation.length : 0, source: c.source && (c.source.rows || [])[0] ? `${c.source.originalName} › ${c.source.sheet} › row ${c.source.rows[0]}` : `${(c.source || {}).originalName || 'Made in the agent'}${(c.source || {}).sheet && c.source.sheet !== c.source.originalName ? ` › ${c.source.sheet}` : ''}`,
       suites: Object.values(db.suites).filter((s) => s.keys.includes(c.key)).map((s) => s.name),
     }));
     for (const c of cases) c.categories = CATS.categoriesOf(c);   // D63
@@ -970,13 +971,34 @@ function loginFromTestData(root) {
   return { user: pick.user[1], secret, userKey: pick.user[0], secretKey: pick.secret[0] };
 }
 
-Panel.prototype.cloudSession = async function cloudSession(title, work, { preLogin = false } = {}) {
+/**
+ * A live session on the client's cloud phone. By default it logs in (explorer), runs `work`, logs out and returns the
+ * explorer view. 0.10.29 App Lab: { login: false } opens the app only (nothing typed), { raw: true } returns what `work`
+ * returns, { dirName } puts the evidence in <client>/lab/<dirName>-<time>.
+ */
+Panel.prototype.cloudSession = async function cloudSession(title, work, { preLogin = false, login: doLogin = true, raw = false, dirName = null } = {}) {
   const ctx = this.genCtx(); const cfg = ctx.client.cloud;
   if (!cfg || !cfg.provider) throw new Error('Set up a cloud device service first (Cloud devices page).');
   const key = await this.cloudKey(ctx.id, cfg.provider);
   if (!key) throw new Error('Enter your access key first (Cloud devices page).');
   await this.checkCloudDevice(ctx.id, cfg, key);
   const { hub, capabilities } = CLOUD.sessionCapabilities(cfg, { name: `${title} - ${ctx.client.name || ctx.id}` });
+  if (!doLogin) {
+    const dir = path.join(ctx.dir, dirName ? 'lab' : 'screens', `${dirName || 'explore'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    const wd = new WebDriver(hub, { user: cfg.username, key });
+    const p = CLOUD.provider(cfg.provider);
+    return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, cancellable: true, title: `${title} on ${p.name} (${cfg.device.name})` }, async (progress, token) => {
+      const log = (m) => progress.report({ message: m }); let tun = null;
+      try {
+        // 0.10.29: the app may need the company network (VPN) through the LambdaTest tunnel, as in runs
+        tun = await this.sessionTunnel(ctx, cfg, key, log);
+        if (tun) Object.assign(capabilities['lt:options'] = capabilities['lt:options'] || {}, { tunnel: true, tunnelName: tun.name });
+        log('starting the phone and installing the app… (1–3 minutes)');
+        await wd.start(capabilities);
+        return await work({ wd, dir, log, token, redact: [], before: [], session: { id: wd.id, provider: cfg.provider, providerName: p.name, username: cfg.username, key, device: cfg.device } });
+      } finally { await wd.quit().catch(() => {}); if (tun) tun.done(); }
+    });
+  }
   let login = ctx.answers.client.login; let secretValue; let loginFrom = '';
   if (login && login.user && SECRET_REF.test(login.secret || '')) {
     secretValue = process.env[login.secret.slice(4)];
@@ -994,13 +1016,16 @@ Panel.prototype.cloudSession = async function cloudSession(title, work, { preLog
   const locs = { user: best(L.user), secret: best(L.secret), submit: best(L.submit) };
   const missing = Object.entries(locs).filter(([, v]) => !v).map(([k]) => ({ user: 'mobile number / user field', secret: 'PIN / password field', submit: 'log in button' }[k]));
   if (missing.length) throw new Error(`The locator repository has no ${missing.join(', ')} for the Login screen yet. Capture the login screen once (Screen analyzer) or add them on the Locator repository page.`);
-  const analyze = await this.screenAnalyzer();
-  const dir = path.join(ctx.dir, 'screens', `explore-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  const analyze = raw ? null : await this.screenAnalyzer();
+  const dir = path.join(ctx.dir, dirName ? 'lab' : 'screens', `${dirName || 'explore'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   const wd = new WebDriver(hub, { user: cfg.username, key });
   const p = CLOUD.provider(cfg.provider);
   const screens = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, cancellable: true, title: `${title} on ${p.name} (${cfg.device.name})` }, async (progress, token) => {
-    const log = (m) => progress.report({ message: m });
+    const log = (m) => progress.report({ message: m }); let tun = null;
     try {
+      // 0.10.29: the app may need the company network (VPN) through the LambdaTest tunnel, as in runs
+      tun = await this.sessionTunnel(ctx, cfg, key, log);
+      if (tun) Object.assign(capabilities['lt:options'] = capabilities['lt:options'] || {}, { tunnel: true, tunnelName: tun.name });
       log(`starting the phone and installing the app… (1–3 minutes)${loginFrom}`);
       await wd.start(capabilities);
       // (enableMultiWindows is NOT used: it adds Android's own Back/Home/Recents buttons, which the explorer must never tap)
@@ -1027,18 +1052,19 @@ Panel.prototype.cloudSession = async function cloudSession(title, work, { preLog
       const redact = [...(signedIn.redact || []), secretValue];
       let found = [];
       try {
-        found = await work({ wd, analyze, dir, log, token, redact, before });
+        found = await work({ wd, analyze, dir, log, token, redact, before, session: { id: wd.id, provider: cfg.provider, providerName: p.name, username: cfg.username, key, device: cfg.device, loginUser: login.user } });
         return found;
       } finally {
         // close the test user's server session (apps limit them); the logout question is recorded on the way
-        await EXPLORE.logout(wd, { log, record: async (name) => {
+        await EXPLORE.logout(wd, { log, record: raw ? null : async (name) => {
           const xmlFile = path.join(dir, `99_${name.replace(/\W+/g, '_')}.xml`);
           fs.writeFileSync(xmlFile, redact.filter((x) => x && x.length >= 4).reduce((t, x) => t.split(x).join('******'), await wd.source()));
           found.push({ name, path: ['Hamburger Menu', 'Logout'], xmlFile, pngFile: null, analysis: await analyze(xmlFile) });
         } });
       }
-    } finally { await wd.quit().catch(() => {}); }
+    } finally { await wd.quit().catch(() => {}); if (tun) tun.done(); }
   });
+  if (raw) return screens;
   this.lastExplore = { dir, at: new Date().toISOString(), screens };
   return Panel.prototype.handlers.exploreView.call(this);
 };
@@ -1144,6 +1170,47 @@ Panel.prototype.keepTunnel = function keepTunnel(clientId, entry, { kill = false
   entry.timer = setTimeout(() => this.keepTunnel(clientId, null, { kill: true }), KEEP_TUNNEL_MS);
   if (entry.timer.unref) entry.timer.unref();
   this.tunnels[clientId] = entry;
+};
+/**
+ * 0.10.29: the LambdaTest tunnel for a live session (explorer, cloud phone, App Lab), the same way runs use it: when the
+ * client's runs use the tunnel (Run page switch) or the app used servers through it before. An app behind a VPN
+ * otherwise stays on its splash screen. Returns null (no tunnel) or { name, done() } - done keeps the agent's tunnel
+ * open for the next run / session (KEEP_TUNNEL_MS) or stops a team tunnel.
+ */
+Panel.prototype.sessionTunnel = async function sessionTunnel(ctx, cfg, key, log = () => {}) {
+  if (!cfg || cfg.provider !== 'lambdatest') return null;
+  const settings = this.store.readJson(ctx.id, 'run-settings.json') || {};
+  const fw = ctx.client.framework || {};
+  if (!fw.path) return null;
+  const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
+  const tInfo = LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id });
+  const servers = tunnelServers(ctx.dir);
+  const on = LTTUNNEL.wanted(tInfo, (settings.props || {})['mobile.lambdaTest.tunnel']) || (tInfo.kind !== 'none' && servers.length > 0);
+  if (!on) return null;
+  const down = []; for (const h of servers) if (!(await reachable(h))) down.push(h);
+  if (down.length) {
+    const go = await vscode.window.showWarningMessage(`This computer cannot reach ${down.join(', ')} - the app on the cloud phone uses it through the tunnel. Is the VPN connected?`, { modal: true, detail: 'Without it the app usually stays on its first screen. Connect the VPN, then press Go on anyway (or Cancel).' }, 'Go on anyway');
+    if (go !== 'Go on anyway') throw new Error(`${down.join(', ')} is not reachable from this computer (VPN off?). Nothing was started.`);
+  }
+  const kept = tInfo.kind === 'agent' ? this.keptTunnel(ctx.id, cfg.username) : null;
+  let child; let name; let logFile;
+  if (kept) { this.keepTunnel(ctx.id, null); child = kept.child; name = kept.name; logFile = kept.log; }
+  else {
+    name = tInfo.kind === 'agent' ? `${tInfo.name}-${Date.now().toString(36).slice(-6)}` : tInfo.name;
+    const bad = LTTUNNEL.problem({ ...tInfo, name }); if (bad) throw new Error(bad);
+    log(`starting the LambdaTest tunnel "${name}"…`);
+    fs.mkdirSync(path.join(ctx.dir, 'lab'), { recursive: true });
+    logFile = path.join(ctx.dir, 'lab', `tunnel-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+    child = await LTTUNNEL.startTunnel({ exe: tInfo.exe, name, user: cfg.username, key, logFile });
+  }
+  return {
+    name,
+    done: () => {
+      try { learnTunnelServers(ctx.dir, fs.readFileSync(logFile, 'utf8')); } catch { /* no log */ }
+      if (tInfo.kind === 'agent' && child.exitCode === null) this.keepTunnel(ctx.id, { child, name, user: cfg.username, log: logFile });
+      else try { child.kill(); } catch { /* gone */ }
+    },
+  };
 };
 Panel.prototype.stopKeptTunnels = function stopKeptTunnels() {
   for (const id of Object.keys(this.tunnels || {})) this.keepTunnel(id, null, { kill: true });
@@ -1718,7 +1785,7 @@ Object.assign(Panel.prototype.handlers, {
       categories: CATS.categoryList(automated.map((a) => ({ ...a, script: { state: 'ready' } }))), openReviews: new ReviewStore(ctx.dir).open(fw.path).length, running: running ? running.split('/')[1] : null };
   },
 
-  async runStart({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target }) {
+  async runStart({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target, device: onDevice = null, tryIt = false }) {
     const ctx = this.genCtx(); const fw = ctx.client.framework;
     if (!fw || !fs.existsSync(fw.path)) throw new Error('This client has no automation project yet.');
     if ([...runManager.active.keys()].some((id) => id.startsWith(`${ctx.id}/`))) throw new Error('A run is already going for this client. Wait for it or stop it first.');
@@ -1796,7 +1863,8 @@ Object.assign(Panel.prototype.handlers, {
     // cloud run: the login goes in as environment variables; agent-created projects also get -D settings (secrets as env: references)
     let cloud = null;
     if (target === 'cloud') {
-      const cfg = ctx.client.cloud;
+      // 0.10.29: one device of a multi-device run replaces the client's device for this run only
+      const cfg = onDevice && ctx.client.cloud ? { ...ctx.client.cloud, device: { ...(ctx.client.cloud.device || {}), ...onDevice } } : ctx.client.cloud;
       if (!cfg || !cfg.provider) throw new Error('No cloud device service is set up for this client. Open "Cloud devices" first.');
       const key = await this.cloudKey(ctx.id, cfg.provider);
       await this.checkCloudDevice(ctx.id, cfg, key);
@@ -1829,6 +1897,25 @@ Object.assign(Panel.prototype.handlers, {
       && sessionSettingIsDefault(fw.path, allProps.env)) allProps['app.session'] = 'run';
     const args = RUN.buildArgs({ suiteFile: mode === 'cases' || mode === 'tests' ? null : runSuiteFile, suiteProp: opts.suiteProp, tests, props: allProps });
     if (!retryOf) this.store.writeJson(ctx.id, 'run-settings.json', { mode, suiteFile, modules: chosenModules, caseKeys, tests: mode === 'tests' ? tests : undefined, props, target: target === 'cloud' ? 'cloud' : 'local' });
+    // 0.10.29: before anything starts - the last runs failed at login with the app's own error (another PIN attempt
+    // may lock the test account), or the app's servers are not reachable from here (a local phone uses this network too)
+    if (!retryOf) {
+      // a run on a computer that is nearly out of memory gets stopped by Windows or makes the emulator freeze
+      const freeMb = Math.round(require('os').freemem() / 1048576);
+      if (freeMb < 900) this.post({ type: 'notice', text: `This computer has only ${freeMb} MB of free memory: close other programs (browsers, other IDE windows${target === 'cloud' ? '' : ', a second emulator'}) or the run may be stopped or slow.` });
+      const trouble = INSIGHT.loginTrouble(rs.list());
+      if (trouble) {
+        const go = await vscode.window.showWarningMessage(trouble.text, { modal: true, detail: 'Press Run anyway only when you know the login works again.' }, 'Run anyway');
+        if (go !== 'Run anyway') throw new Error(`Not run: ${trouble.text}`);
+      }
+      if (!tOn && target !== 'cloud') {
+        const down = []; for (const h of tunnelServers(ctx.dir)) if (!(await reachable(h))) down.push(h);
+        if (down.length) {
+          const go = await vscode.window.showWarningMessage(`This computer cannot reach ${down.join(', ')} - the app used it in earlier runs. Is the VPN connected?`, { modal: true, detail: 'Without it the app usually stays on its first screen and every test fails. Connect the VPN, then press Run anyway (or Cancel).' }, 'Run anyway');
+          if (go !== 'Run anyway') throw new Error(`${down.join(', ')} is not reachable from this computer (VPN off?). Nothing was run.`);
+        }
+      }
+    }
     const d = this.lastDoctor || (this.lastDoctor = await doctor.diagnose({ toolsDir: this.toolsDir() }));
     if (!d.paths.maven) throw new Error('Maven is not available. Open "Computer setup" and press "Download Maven".');
     const prep = await this.mavenFor(fw.path, { clientId: ctx.id });
@@ -1836,7 +1923,7 @@ Object.assign(Panel.prototype.handlers, {
     if (d.paths.sdk) { env.ANDROID_HOME = env.ANDROID_HOME || d.paths.sdk; env.ANDROID_SDK_ROOT = env.ANDROID_SDK_ROOT || d.paths.sdk; }
     if (cloud) Object.assign(env, cloud.env);
     const id = rs.newId(); const dir = rs.runDir(id);
-    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null,
+    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null, tryIt: tryIt || undefined,
       props: props || {}, command: `mvn ${args.join(' ')}`, framework: fw.path, sensitiveConfirmed: sensitive.length ? sensitive : null,
       target: cloud ? { kind: 'cloud', provider: ctx.client.cloud.provider, device: cloud.device, app: cloud.app } : { kind: 'local' } };
     // D66: the code this run used, so a failure can be compared with the last run where the test passed
@@ -1932,6 +2019,9 @@ Object.assign(Panel.prototype.handlers, {
           }
         }
       } catch { /* no tunnel log */ }
+      r.failureGroups = INSIGHT.groupFailures(r); r.headline = INSIGHT.headline(r.failureGroups);
+      // 0.10.29: a re-run of tests that failed before: those that pass now are unstable (marked in both runs)
+      if (retryOf) { const prev = rs.get(retryOf); if (prev) { const u = INSIGHT.markUnstable(prev, r); if (u.length) rs.save(prev); } }
       r.linkedCases = rs.recordCaseResults(r);
       // learn which locator actually worked on the device (agent-created frameworks write target/locator-usage.json)
       try {
@@ -1945,16 +2035,25 @@ Object.assign(Panel.prototype.handlers, {
       // D82: this run's own Allure results (target/allure-results keeps earlier runs too) and its own HTML report
       try { if (r.artifacts && r.artifacts.allureResults) { const n = REPORT.keepAllureResults(path.join(prep.cwd, r.artifacts.allureResults), path.join(dir, 'allure-results'), started); if (n) r.allure = { results: n }; } } catch { /* none */ }
       try { this.makeRunReport(ctx, rs, r, prep.cwd); } catch { /* the run page still shows everything */ }
+      // 0.10.29: the LambdaTest video of each failed test (this person's sessions in the run's time window)
+      if (cloud && ctx.client.cloud.provider === 'lambdatest' && (r.tests || []).some((t) => t.status === 'FAIL')) {
+        const VIDEO = require('./integrations/cloudVideo');
+        VIDEO.sessionsFor({ username: ctx.client.cloud.username, key: cloud.env.LT_ACCESS_KEY, from: started, to: Date.now() })
+          .then((list) => { const x = rs.get(id); if (x && VIDEO.attach(x, list)) { rs.save(x); try { this.makeRunReport(ctx, rs, x, prep.cwd); } catch { /* kept */ } } })
+          .catch(() => { /* the video is a convenience */ });
+      }
       rs.save(r);
       this.post({ type: 'runDone', clientId, clientName: ctx.client.name, id, status: r.status, totals: r.totals || null });
       // 0.10.28: every failed test failed because the phone session never started (no step ran, so nothing happened in the
       // app): run those once more by itself. Any other failure is a person's decision (a test may already have moved money).
-      const failedTests = (r.tests || []).filter((t) => t.status === 'FAIL');
-      if (r.status === 'failed' && !retryOf && !r.networkProblem && failedTests.length && !(r.configFailures || []).length
-        && failedTests.every((t) => t.error && t.error.plain && t.error.plain.noStepRan)) {
-        r.autoRetry = true; rs.save(r);
-        this.post({ type: 'notice', text: `The phone session did not start for ${failedTests.length} test(s) - running them once more…` });
-        this.runRetryFailed({ id, confirmSensitive: !!r.sensitiveConfirmed }).catch((e) => this.post({ type: 'notice', text: `Could not run them again: ${e.message}` }));
+      // 0.10.29: also failures that look like timing (element late / not found, the screen changed) - but never a failed
+      // check, the app's own error, missing data, or a test that may move money or change an account
+      const again = r.status === 'failed' && !retryOf ? INSIGHT.rerunCandidates(r) : [];
+      if (again.length) {
+        r.autoRetry = again; rs.save(r);
+        this.post({ type: 'notice', text: `${again.length} test(s) failed in a way that is often timing - running them once more to tell unstable from broken…` });
+        this.runStart({ mode: 'tests', tests: again, props: r.props || {}, confirmSensitive: !!r.sensitiveConfirmed, retryOf: id, target: r.target && r.target.kind === 'cloud' ? 'cloud' : 'local' })
+          .catch((e) => this.post({ type: 'notice', text: `Could not run them again: ${e.message}` }));
       }
       if (r.allure) REPORT.generateAllure(path.join(dir, 'allure-results'), path.join(dir, 'allure')).then((file) => { if (!file) return; const x = rs.get(id); if (x) { x.allure = { ...(x.allure || {}), report: 'allure/index.html' }; rs.save(x); } });
     });
@@ -2502,10 +2601,17 @@ Object.assign(Panel.prototype.handlers, {
     if (ok !== 'Start the phone') return { cancelled: true };
     const analyze = await this.screenAnalyzer();
     const wd = new WebDriver(hub, { user: cfg.username, key });
+    let tun = null;
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Starting the ${p.name} phone (${cfg.device.name}) and installing the app… (1–3 minutes)` },
-      () => wd.start(capabilities));
+      async (progress) => {
+        // 0.10.29: the app may need the company network (VPN) through the LambdaTest tunnel, as in runs
+        tun = await this.sessionTunnel(ctx, cfg, key, (m) => progress.report({ message: m }));
+        if (tun) Object.assign(capabilities['lt:options'] = capabilities['lt:options'] || {}, { tunnel: true, tunnelName: tun.name });
+        try { await wd.start(capabilities); } catch (e) { if (tun) tun.done(); throw e; }
+      });
     const cs = new CLOUDSCREEN.CloudScreen({ wd, analyze, dir: path.join(ctx.dir, 'screens'), device: { name: cfg.device.name, version: cfg.device.version || '', platform: capabilities.platformName }, provider: p.name,
       onClose: (reason) => {
+        if (tun) { tun.done(); tun = null; }
         if (this.cloudScreen === cs) this.cloudScreen = null;
         if (reason === 'idle') vscode.window.showInformationMessage(`The ${p.name} phone was closed after 5 minutes without an action, so it stops using your minutes. Start it again on the Screen analyzer page when needed.`);
         if (this.view) this.post({ type: 'cloudScreenClosed', reason });
@@ -2587,6 +2693,16 @@ Object.assign(Panel.prototype.handlers, {
   /** 0.10.17 (D89): an action on the device; while recording, it also becomes a step of the chosen test case. */
   async screenAction(args) {
     const cap = this.lastCapture;
+    // 0.10.29: a check ("… is shown") is a step only: nothing happens on the device
+    if (args && args.kind === 'check') {
+      if (!this.recording) throw new Error('Checks are added while recording: press Record first.');
+      const el = cap && (cap.elements || []).find((e) => e.index === Number(args.index));
+      if (!el) throw new Error('That element is not on the last capture. Capture the screen again.');
+      const s = REC.recordStep({ kind: 'check', el, name: args.name, screen: args.screen });
+      if (s && !cap.cloud) { try { s.fingerprint = fingerprintOf(cap, el); } catch { /* optional */ } }
+      if (s) this.recording.steps.push(s);
+      return { done: 'check', recording: this.recordingView() };
+    }
     const r = await Panel.prototype.handlers.screenActionRun.call(this, args);
     if (r && !r.cancelled && this.recording) {
       const R = this.recording; const a = args || {};
@@ -2605,8 +2721,14 @@ Object.assign(Panel.prototype.handlers, {
   },
 
   /** 0.10.17 (D89): start recording the steps of a test case from the Screen analyzer. */
-  async recordStart({ caseKey, cloud }) {
+  async recordStart({ caseKey, cloud, newCase }) {
     const ctx = this.genCtx();
+    // 0.10.29: a manual tester records a brand-new test: the test case is made first (REC_01, REC_02 ...)
+    if (newCase) {
+      const title = String(newCase).trim().slice(0, 160); if (!title) throw new Error('Give the new test a name.');
+      const n = Object.keys(ctx.cases.load().cases).filter((k) => /^REC_\d+/.test(k)).length + 1;
+      [caseKey] = require('./lab/handlers').addCases(ctx, [{ key: `REC_${String(n).padStart(2, '0')}`, id: '', idGenerated: true, fields: { title, steps: '', expected: '', type: 'Regression', module: 'Recorded' }, extra: {}, steps: [], hash: `rec-${Date.now()}` }], 'Recorded by a tester');
+    }
     const tc = ctx.cases.load().cases[caseKey]; if (!tc) throw new Error('Choose the test case to record the steps for.');
     // 0.10.18: Record gets the device ready by itself - emulator and Appium started when needed, the app opened
     if (!cloud) {
@@ -2625,12 +2747,17 @@ Object.assign(Panel.prototype.handlers, {
         vscode.window.showInformationMessage('The app to test is not set for this client: open it on the device yourself (Clients & apps → Android app package makes Record open it).');
       }
     }
-    this.recording = { caseKey, caseId: tc.id, title: tc.fields.title || tc.fields.description || '', steps: [], startedAt: new Date().toISOString(), lastField: null };
+    this.recording = { caseKey, caseId: tc.id, title: tc.fields.title || tc.fields.description || '', steps: [], startedAt: new Date().toISOString(), lastField: null, created: !!newCase };
     return this.recordingView();
   },
   recordState() { return this.recordingView(); },
   recordDrop({ i }) { if (this.recording) this.recording.steps.splice(Number(i), 1); return this.recordingView(); },
-  recordDiscard() { this.recording = null; return null; },
+  recordDiscard() {
+    // 0.10.29: a new test that was never saved leaves no empty test case behind
+    const R = this.recording;
+    if (R && R.created) { try { const ctx = this.genCtx(); const db = ctx.cases.load(); delete db.cases[R.caseKey]; ctx.cases.save(db); } catch { /* nothing to remove */ } }
+    this.recording = null; return null;
+  },
   /** Use the recorded steps as the test case's steps: locators saved and linked, typed values kept as answers (secrets only as env:NAME). */
   recordSave() {
     const R = this.recording; if (!R) throw new Error('Nothing is being recorded.');
@@ -3530,5 +3657,9 @@ function summarise(r) {
     suites: r.suites, agentFiles: r.agentFiles, ci: r.ci, propertiesCount: r.properties.length, dataFileCount: r.dataFiles.length, featureFileCount: r.featureFiles.length,
   };
 }
+
+// 0.10.29: App Lab (bug reproducer, build compare, bug hunter, network lab, language check)
+require('./lab/handlers').install(Panel, { loginFromTestData });
+require('./improve/handlers').install(Panel);
 
 module.exports = { Panel, summarise };

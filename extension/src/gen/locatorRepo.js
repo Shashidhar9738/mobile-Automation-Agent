@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SOURCES = { framework: 'Found in your existing framework', locatorforge: 'From LocatorForge', apk: 'Read from the app build on this computer (Locator Finder)', screen: 'Captured from a live screen', user: 'Added by a person', healing: 'Approved self-healing change', recording: 'Recorded in the Screen analyzer' };
+const SOURCES = { framework: 'Found in your existing framework', locatorforge: 'From LocatorForge', apk: 'Read from the app build on this computer (Locator Finder)', screen: 'Captured from a live screen', user: 'Added by a person', healing: 'Approved self-healing change', recording: 'Recorded in the Screen analyzer', buildcompare: 'Fixed before a new build broke it (Build compare)', tryit: 'Picked from the failure screen (Try it now)' };
 const STRATEGY_ORDER = ['accessibilityId', 'id', 'androidUiAutomator', 'iosPredicate', 'iosClassChain', 'name', 'className', 'xpath'];
 
 /**
