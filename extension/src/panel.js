@@ -1856,6 +1856,15 @@ Object.assign(Panel.prototype.handlers, {
     const scan = this.store.readJson(ctx.id, 'framework-scan.json') || {};
     const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
     const opts = RUN.discoverRunOptions(fw.path, scan, { generated: profile.source === 'generated' });
+    // 0.10.30: a language the config has no steps for fails before a phone is started (not 20 s into the run)
+    const askedLang = String((props || {})['app.language'] || '').trim();
+    if (askedLang) {
+      const known = ((opts.props.find((p) => p.name === 'app.language') || {}).options) || [];
+      const plainName = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+      if (!known.some((k) => plainName(k) === plainName(askedLang))) {
+        throw new Error(known.length ? `"${askedLang}" is not one of the app languages stored in the project (${known.join(', ')}). Choose one of those, or leave App language empty.` : `App language "${askedLang}" is set, but the project stores no language steps yet: capture the screen with the language list (Explore) and the agent stores them.`);
+      }
+    }
     const rs = new RunStore(ctx.dir); const map = rs.readMap();
     let tests = []; let names = []; let runSuiteFile = suiteFile; let chosenModules = null;
     if (mode === 'tests') {
