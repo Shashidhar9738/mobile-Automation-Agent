@@ -1677,7 +1677,7 @@ Object.assign(Panel.prototype.handlers, {
       return a;
     });
     const gen = CG.generateScripts({ basePackage: profile.generator.basePackage, javaRoot: CG.javaRootFor(fw.path, profile.generator.basePackage), analyses, repo: db, links: ctx.links,
-      resolve: (p, sc) => ctx.repo.match(p, { screen: sc, db }), clientLogin: this.clientLogin(ctx.id), otp: ctx.client.otp || null });
+      resolve: (p, sc) => ctx.repo.match(p, { screen: sc, db }), clientLogin: this.clientLogin(ctx.id), otp: ctx.client.otp || null, frameworkVersion: frameworkVersionOf(fw.path) || 0 });
     const selected = new Set(keys);
     gen.cases = gen.cases.filter((c) => selected.has(c.key));
     gen.unresolved = gen.unresolved.filter((u) => selected.has(u.caseKey) || u.caseKey === 'login');
@@ -1802,7 +1802,54 @@ Object.assign(Panel.prototype.handlers, {
       categories: CATS.categoryList(automated.map((a) => ({ ...a, script: { state: 'ready' } }))), openReviews: new ReviewStore(ctx.dir).open(fw.path).length, running: running ? running.split('/')[1] : null };
   },
 
-  async runStart({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target, device: onDevice = null, tryIt = false }) {
+  /**
+   * 0.10.30: "All languages": the same tests once per language stored in the config, one run after another (each run
+   * waits for the one before, and for its automatic re-run). A cancelled run stops the rest. Returns the first run.
+   */
+  async runAllLanguages(a) {
+    const ctx = this.genCtx(); const fw = (ctx.client.frameworks || [])[0];
+    const scan = this.store.readJson(ctx.id, 'framework-scan.json') || {};
+    const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
+    const opt = RUN.discoverRunOptions(fw.path, scan, { generated: profile.source === 'generated' }).props.find((p) => p.name === 'app.language');
+    const langs = (opt && opt.options) || [];
+    if (langs.length < 2) throw new Error('"All languages" needs the steps of at least 2 languages in the config (language.option.<name>).');
+    const group = { id: `lang-${Date.now().toString(36)}`, langs };
+    const one = (lang, i) => this.runStart({ ...a, props: { ...(a.props || {}), 'app.language': lang }, languageGroup: { ...group, lang, index: i } });
+    const first = await one(langs[0], 0);
+    const clientId = ctx.id;
+    (async () => {
+      const done = [{ lang: langs[0], id: first.id }];
+      let prev = first;
+      for (let i = 1; i < langs.length; i++) {
+        const r = await this.runFinished(clientId, prev.id);
+        if (!r || r.status === 'cancelled') { this.post({ type: 'notice', text: `All languages: stopped after ${done[done.length - 1].lang} (that run was cancelled).` }); return; }
+        this.post({ type: 'notice', text: `All languages: ${langs[i]} next (${i + 1} of ${langs.length})…` });
+        prev = await one(langs[i], i);
+        done.push({ lang: langs[i], id: prev.id });
+      }
+      await this.runFinished(clientId, prev.id);
+      const rs = new RunStore(this.store.dir(clientId));
+      const line = done.map(({ lang, id }) => { const r = rs.get(id) || {}; const t = r.totals || {}; return `${lang}: ${r.status === 'passed' ? 'passed' : r.status === 'failed' ? `${t.failed || 0} of ${t.total || 0} failed` : r.status || 'not run'}`; }).join(' · ');
+      this.post({ type: 'notice', text: `All languages done - ${line}. Each language is its own run under Runs; the dashboard compares them.` });
+    })().catch((e) => this.post({ type: 'notice', text: `All languages stopped: ${e.message}` }));
+    return first;
+  },
+
+  /** Resolves with the run record once a run (and the automatic re-run it started) has ended. */
+  runFinished(clientId, id) {
+    const rs = new RunStore(this.store.dir(clientId));
+    return new Promise((resolve) => {
+      const tick = () => {
+        const r = rs.get(id);
+        const busy = [...runManager.active.keys()].some((k) => k.startsWith(`${clientId}/`));
+        if (r && r.status !== 'running' && !busy) resolve(r); else setTimeout(tick, 2000);
+      };
+      tick();
+    });
+  },
+
+  async runStart({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, retryOf, target, device: onDevice = null, tryIt = false, languageGroup = null }) {
+    if (props && props['app.language'] === '*') return this.runAllLanguages({ mode, suiteFile, modules, caseKeys, props, confirmSensitive, tests: givenTests, target, device: onDevice, tryIt });
     const ctx = this.genCtx(); const fw = ctx.client.framework;
     if (!fw || !fs.existsSync(fw.path)) throw new Error('This client has no automation project yet.');
     if ([...runManager.active.keys()].some((id) => id.startsWith(`${ctx.id}/`))) throw new Error('A run is already going for this client. Wait for it or stop it first.');
@@ -1892,6 +1939,22 @@ Object.assign(Panel.prototype.handlers, {
     // them, and the framework matches names with or without accents
     if (allProps['app.language']) allProps['app.language'] = String(allProps['app.language']).normalize('NFD').replace(/[̀-ͯ]/g, '');
     if (draftsChosen.length) allProps['maa.runDrafts'] = '*';   // only the tests named in -Dtest run, so * cannot switch on others
+    // 0.10.30: test classes side by side on several cloud phones (framework v10 closes every thread's session)
+    const phones = Math.min(3, Math.max(1, parseInt(allProps['maa.phones'], 10) || 1)); delete allProps['maa.phones'];
+    let parallel = 0;
+    if (phones > 1 && !cloud) this.post({ type: 'notice', text: 'Phones at once: a run on this computer uses one phone; the tests run one after another.' });
+    else if (phones > 1 && (frameworkVersionOf(fw.path) || 0) < 10) this.post({ type: 'notice', text: 'Phones at once needs framework v10 in the project (update it when asked); this run uses one phone.' });
+    else if (phones > 1) {
+      if (tests.length) { allProps.parallel = 'classes'; allProps.threadCount = String(phones); parallel = phones; }
+      else if (!opts.suiteFixed) {
+        const src = path.join(fw.path, ...String(runSuiteFile).split('/'));
+        const copyRel = `target/agent-suites/parallel-${path.basename(String(runSuiteFile))}`;
+        const copy = path.join(fw.path, ...copyRel.split('/'));
+        fs.mkdirSync(path.dirname(copy), { recursive: true });
+        fs.writeFileSync(copy, RUN.parallelSuite(fs.readFileSync(src, 'utf8'), phones));
+        runSuiteFile = copyRel; parallel = phones;
+      } else this.post({ type: 'notice', text: 'Phones at once: this project\'s pom.xml names its suite file itself, so the agent cannot run it on several phones; it runs on one.' });
+    }
     if (cloud) { delete allProps['android.udid']; delete allProps['ios.udid']; }
     const tInfo = cloud && ctx.client.cloud.provider === 'lambdatest' ? LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id }) : null;
     // 0.10.25: LambdaTest keeps a stopped tunnel's name taken for minutes ("already running"): the agent's own
@@ -1947,7 +2010,7 @@ Object.assign(Panel.prototype.handlers, {
     if (d.paths.sdk) { env.ANDROID_HOME = env.ANDROID_HOME || d.paths.sdk; env.ANDROID_SDK_ROOT = env.ANDROID_SDK_ROOT || d.paths.sdk; }
     if (cloud) Object.assign(env, cloud.env);
     const id = rs.newId(); const dir = rs.runDir(id);
-    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null, tryIt: tryIt || undefined,
+    const run = { id, startedAt: new Date().toISOString(), status: 'running', mode, language: allProps['app.language'] ? String((props || {})['app.language'] || allProps['app.language']) : undefined, languageGroup: languageGroup || undefined, phones: parallel || undefined, suiteFile: mode === 'cases' || mode === 'tests' ? null : suiteFile, modules: chosenModules, drafts: draftsChosen.length || undefined, tests: [], selected: names, retryOf: retryOf || null, tryIt: tryIt || undefined,
       props: props || {}, command: `mvn ${args.join(' ')}`, framework: fw.path, sensitiveConfirmed: sensitive.length ? sensitive : null,
       target: cloud ? { kind: 'cloud', provider: ctx.client.cloud.provider, device: cloud.device, app: cloud.app } : { kind: 'local' } };
     // D66: the code this run used, so a failure can be compared with the last run where the test passed
@@ -1955,7 +2018,7 @@ Object.assign(Panel.prototype.handlers, {
     rs.save(run);
     const started = Date.now(); const key = `${ctx.id}/${id}`;
     const clientId = ctx.id;
-    let finished; let tunnel = null; let tunnelLogFrom = 0;   // a kept tunnel's log also holds earlier runs: read from here
+    let finished; let tunnel = null; let tunnelLogFrom = 0; let runEnded = false;   // a kept tunnel's log also holds earlier runs: read from here
     try {
       // D61 / D71: LambdaTest tunnel. Team framework that starts one itself: the agent starts the project's LT.exe
       // first with the team's tunnel name. Agent-created project: the agent starts LT.exe and the run asks for it.
@@ -1981,6 +2044,16 @@ Object.assign(Panel.prototype.handlers, {
           run.tunnel = { name: t.name, kind: t.kind, log: path.join(dir, 'tunnel.log') }; rs.save(run);
         }
       }
+      // 0.10.30: the tunnel stops in the middle of a run (Windows closes programs when memory runs out, the VPN drops):
+      // say so at once, and the failures after that moment are put down to it
+      if (tunnel && typeof tunnel.once === 'function') {
+        tunnel.once('exit', () => {
+          if (runEnded) return;
+          const x = rs.get(id) || run; x.tunnelLost = new Date().toISOString(); rs.save(x); run.tunnelLost = x.tunnelLost;
+          const freeMb = Math.round(require('os').freemem() / 1048576);
+          this.post({ type: 'notice', text: `The LambdaTest tunnel stopped during the run (${new Date().toLocaleTimeString()}${freeMb < 1200 ? `, the computer has only ${freeMb} MB of free memory` : ''}): tests from now on cannot reach the servers behind the VPN. Stop the run and start it again (the agent starts a new tunnel).` });
+        });
+      }
       // 0.10.28: Maven offline first - it skips checking the internet for every library (about 10 s per run); a project
       // that still misses a library (first run, new dependency) runs again online straight away, before any test ran
       const mvnRun = (a) => runManager.start(key, { mvn: d.paths.maven, cwd: prep.cwd, args: a, env, logFile: path.join(dir, 'maven.log'), redact: cloud ? cloud.redact : [],
@@ -2004,6 +2077,7 @@ Object.assign(Panel.prototype.handlers, {
       throw new Error(`The run could not start: ${e.message}`);
     }
     finished.then(({ code, cancelled }) => {
+      runEnded = true;
       // 0.10.28: the agent's own tunnel stays open for the next run (closed after KEEP_TUNNEL_MS without a run)
       if (tunnel && tInfo && tInfo.kind === 'agent' && tunnel.exitCode === null) this.keepTunnel(clientId, { child: tunnel, name: tInfo.name, user: (ctx.client.cloud || {}).username, log: run.tunnel && run.tunnel.log });
       else if (tunnel) try { tunnel.kill(); } catch { /* gone */ }
@@ -2036,6 +2110,7 @@ Object.assign(Panel.prototype.handlers, {
           const own = all.slice(tunnelLogFrom || 0);
           try { learnTunnelServers(ctx.dir, own); } catch { /* not kept */ }
           const hosts = RUN.tunnelUnreachable(own);
+          if (r.tunnelLost && !hosts.length && r.status === 'failed') r.networkProblem = { hosts: [], tunnelLost: r.tunnelLost, text: `The LambdaTest tunnel stopped during the run (${new Date(r.tunnelLost).toLocaleTimeString()}), so the app on the cloud phone could no longer reach the servers behind the VPN. Failures after that moment are caused by it, not by the app or the scripts. Close other programs if memory is low, then run again.` };
           if (hosts.length) r.networkProblem = { hosts, text: `The app on the cloud phone could not reach ${hosts.map((h) => h.host).join(', ')} through the tunnel: this computer cannot reach it either. Connect the VPN (or the network those servers are on), then run again. Failures in this run are probably caused by that, not by the app or the scripts.` };
           else if (r.status === 'failed') {
             const slow = RUN.tunnelNoAnswer(own);
@@ -2043,6 +2118,15 @@ Object.assign(Panel.prototype.handlers, {
           }
         }
       } catch { /* no tunnel log */ }
+      // framework v10: logins stopped after the app refused one (LoginGuard), and language checks learned in this run
+      try { const g = path.join(prep.cwd, 'target', 'login-guard.txt'); if (fs.statSync(g).mtimeMs >= started - 2000) r.loginStopped = fs.readFileSync(g, 'utf8').trim(); } catch { /* no login refused */ }
+      try {
+        const L = LANGSTEPS.learn(prep.cwd, { since: started });
+        if (L) {
+          r.languageLearned = L.checks;
+          this.post({ type: 'notice', text: `App language: learned what shows the app is in ${Object.entries(L.checks).map(([k, v]) => `${k} (${v.replace(/^text:/, '')})`).join(', ')} - stored in config/${L.files.join(', config/')}. The next runs check the switch with it.` });
+        }
+      } catch { /* nothing learned */ }
       r.failureGroups = INSIGHT.groupFailures(r); r.headline = INSIGHT.headline(r.failureGroups);
       // 0.10.29: a re-run of tests that failed before: those that pass now are unstable (marked in both runs)
       if (retryOf) { const prev = rs.get(retryOf); if (prev) { const u = INSIGHT.markUnstable(prev, r); if (u.length) rs.save(prev); } }
@@ -2510,7 +2594,8 @@ Object.assign(Panel.prototype.handlers, {
     }
     const last = runs.find((r) => r.totals);
     return { cases: cases.length, byStatus, statuses: STATUSES, runs: runs.length, recent, last: last ? { id: last.id, at: last.startedAt, status: last.status, totals: last.totals } : null,
-      flaky, failingNow: failingNow.slice(0, 20), locators: { elements: els.length, bySource, broken: els.reduce((n, e) => n + e.strategies.filter((x) => x.broken).length, 0) }, healing };
+      flaky, failingNow: failingNow.slice(0, 20), locators: { elements: els.length, bySource, broken: els.reduce((n, e) => n + e.strategies.filter((x) => x.broken).length, 0) }, healing,
+      health: require('./run/health').health(runs) };
   },
 
   /** House style of an existing framework: what was learned, and the few things a person may change. */

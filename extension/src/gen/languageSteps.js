@@ -91,7 +91,7 @@ function detect(sources) {
     const cands = [];   // { i, spec, rank, shape }
     for (const n of app) {
       if (OPENER.test(`${n.acc} ${n.id}`)) continue;   // the button that opens the list is not an entry of it
-      if (/sub|subtitle|description/i.test(n.acc)) continue;   // "French" under "Français": the same entry
+      if (/\bsub\b|subtitle|description/i.test(n.acc)) continue;   // "French" under "Français": the same entry
       // an accessibility name that names the language ("english label") stays the same in every app language:
       // the safest way to tap it (the visible text may itself be translated or misspelled, e.g. "ĺngles")
       const byAcc = accLang(n.acc);
@@ -181,4 +181,50 @@ function ensure(clientDir, root) {
   return { steps, ...store(root, steps) };
 }
 
-module.exports = { detect, store, ensure, screenFiles, langOf, LANGUAGES };
+/** key=value lines of a .properties text (keys unescaped). */
+function readProps(text) {
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*((?:\\.|[^=:\s\\])+)\s*[=:]\s*(.*)$/.exec(line);
+    if (m && !/^\s*[#!]/.test(line)) out[m[1].replace(/\\(.)/g, '$1')] = m[2].replace(/\\\\/g, '\\').trim();
+  }
+  return out;
+}
+
+/**
+ * Framework v10: after a run, the texts the framework saw change with a language switch
+ * (target/app-language-learned.properties) become language.check.<name> lines of the config files that store the
+ * language steps and have no check for that language yet. A person's lines are never changed.
+ * Returns { checks: { name: spec }, files: [config files written] } or null when nothing was learned.
+ */
+function learn(root, { since = 0 } = {}) {
+  const file = path.join(root, 'target', 'app-language-learned.properties');
+  let text; try { if (fs.statSync(file).mtimeMs < since - 2000) return null; text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const learned = Object.fromEntries(Object.entries(readProps(text)).filter(([k, v]) => k.startsWith('language.check.') && /^text:\S/.test(v)));
+  if (!Object.keys(learned).length) return null;
+  const dir = path.join(root, 'src', 'test', 'resources', 'config');
+  let files = []; try { files = fs.readdirSync(dir).filter((f) => /\.properties$/i.test(f)); } catch { return null; }
+  const res = { checks: {}, files: [] };
+  for (const f of files) {
+    const p = path.join(dir, f);
+    const t = fs.readFileSync(p, 'utf8');
+    const has = readProps(t);
+    if (!Object.keys(has).some((k) => k.startsWith('language.option.'))) continue;
+    const add = [];
+    for (const [k, v] of Object.entries(learned)) {
+      const name = k.slice('language.check.'.length);
+      // the same language written with or without accents counts as there
+      if (Object.keys(has).some((h) => h.startsWith('language.check.') && plain(h.slice(15)) === plain(name))) continue;
+      add.push(`language.check.${propKey(name)}=${propVal(v)}`); res.checks[name] = v;
+    }
+    if (!add.length) continue;
+    const nl = t.includes('\r\n') ? '\r\n' : '\n';
+    const lines = ['# What shows the app is in that language, learned by the framework when it switched the language in a run', ...add];
+    fs.writeFileSync(p, t.replace(/\s*$/, '') + nl + lines.join(nl) + nl);
+    res.files.push(f);
+  }
+  try { fs.unlinkSync(file); } catch { /* kept */ }
+  return res.files.length ? res : null;
+}
+
+module.exports = { detect, store, ensure, learn, readProps, screenFiles, langOf, LANGUAGES };

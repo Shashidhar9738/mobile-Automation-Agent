@@ -135,7 +135,7 @@ function matchDevice(devices, dev, providerName = 'The cloud service') {
   const plat = dev.platform === 'ios' ? 'ios' : 'android';
   const mine = (devices || []).filter((d) => d.platform === plat);
   if (!mine.length) return { ok: true };
-  const norm = (x) => String(x || '').toLowerCase().replace(/(samsung|google|apple)/g, '').replace(/[^a-z0-9+]/g, '');
+  const norm = (x) => String(x || '').toLowerCase().replace(/\b(samsung|google|apple)\b/g, '').replace(/[^a-z0-9+]/g, '');
   const want = norm(dev.name); const ver = String(dev.version || '').trim();
   const same = mine.filter((d) => norm(d.name) === want);
   if (same.length && (!ver || same.some((d) => d.version === ver || d.version.split('.')[0] === ver.split('.')[0]))) {

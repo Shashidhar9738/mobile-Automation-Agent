@@ -22,6 +22,17 @@ Copilot**. No other AI subscription or key is needed.
 | Run tests | Pick test cases or a suite, a device (local or LambdaTest, with tunnel) and run with a live log |
 | Reports & history, Dashboard | Results, failure reasons, screenshots, pass rate, failing and unstable tests |
 
+### 0.10.30
+
+| Where | What changed |
+|---|---|
+| Run tests: App language | **All languages, one run after another**: the same tests in every language the project knows, each its own run, a summary at the end. The framework **learns what shows the app is in each language** while it switches (a button text only that language shows) and the agent stores it in the config, so later runs prove the switch and skip it when the app already is in that language |
+| Run tests | **Phones at once** (cloud runs): test classes side by side on 2 or 3 cloud phones, each its own session, all closed at the end of the run |
+| Run tests | **The tunnel watch**: when the LambdaTest tunnel stops in the middle of a run (low memory, VPN drop) the agent says so at once, and the failures after it are put down to the tunnel, not the app |
+| Generated tests | **Login guard** (framework v10): when the app refuses a login ("Something went wrong", "Wrong PIN", "Account blocked") the test fails at once with that message and every other login of the run is skipped, so the test account is never locked by a run. A test case that expects a refused login (wrong PIN) is marked so and its message can be checked. One such run is enough for the warning before the next run |
+| Generated tests | **Two users in one test**: "Log in as the receiver" / "as user B" resets the app and logs in as the second user (users.receiver.user / users.receiver.secret in testdata.properties), e.g. send money from one customer and check it arrived for the other |
+| Dashboard | **Health**: pass rate of the last runs against the runs before, why tests failed lately, the slowest tests, the latest result per app language, runs hurt by the network or the tunnel, logins the framework stopped, unstable tests |
+
 ### App Lab (0.10.29)
 
 | Page | What it does |

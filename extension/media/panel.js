@@ -1454,8 +1454,8 @@
     const propRow = (pr) => {
       // a setting with a fixed choice (the app's language: the languages whose steps are stored in the config)
       if (pr.options && pr.options.length) {
-        return `<tr><td><b>App language</b> <code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
-          <td><select data-rprop="${esc(pr.name)}" data-css="max-width:320px"><option value="">As the app opens</option>${pr.options.map((o) => `<option value="${esc(o)}" ${R.props[pr.name] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></td></tr>`;
+        return `<tr><td><b>${esc(pr.label || pr.name)}</b> <code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
+          <td><select data-rprop="${esc(pr.name)}" data-css="max-width:320px"><option value="">${esc(pr.emptyLabel || 'Project default')}</option>${pr.options.map((o) => `<option value="${esc(o)}" ${R.props[pr.name] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}${pr.all ? `<option value="*" ${R.props[pr.name] === '*' ? 'selected' : ''}>${esc(pr.all)}</option>` : ''}</select></td></tr>`;
       }
       const list =pr.name === 'env' && P.environments.length ? P.environments : /udid|device/i.test(pr.name) ? devs.map((d) => d.udid) : [];
       return `<tr><td><code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
@@ -1667,6 +1667,27 @@
   };
 
   // ---------------------------------------------------------------- dashboard (C35)
+  /** 0.10.30: health - pass rate trend, why tests fail, slowest tests, per language, network and login problems. */
+  function healthCards(H) {
+    if (!H || !H.trend.runs) return '';
+    const T = H.trend;
+    const arrow = T.change === null ? '' : T.change > 2 ? ` <span class="badge ok">up ${T.change} points</span>` : T.change < -2 ? ` <span class="badge bad">down ${-T.change} points</span>` : ' <span class="badge">steady</span>';
+    const mins = (ms) => (ms >= 60000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 1000)} s`);
+    const P = H.problems;
+    const warn = [
+      P.loginStopped ? `<div class="help warn"><b>Logins stopped:</b> ${esc(P.loginStopped)} The framework skipped the other logins of that run so the test account is not locked. Check the login by hand before the next run.</div>` : '',
+      P.tunnelLost ? `<div class="help warn"><b>The tunnel stopped during ${P.tunnelLost} of the last runs.</b> Usually the computer ran low on memory: close other programs before a cloud run.</div>` : '',
+      P.network && !P.tunnelLost ? `<div class="help warn"><b>${P.network} of the last runs had network problems</b> (VPN off, or a server not answering).</div>` : '',
+    ].join('');
+    return `<h2>Health</h2>${warn}
+      <div class="grid2">
+        <div class="card"><h3>Pass rate</h3><p><span class="big">${T.now === null ? '-' : `${T.now}%`}</span>${arrow}</p><p class="muted small">Tests passed in the last ${T.runs} run(s)${T.before !== null ? `; ${T.before}% in the runs before` : ''}. Automatic re-runs are not counted.${H.avgRunMs ? ` A run takes ${mins(H.avgRunMs)} on average.` : ''}</p></div>
+        <div class="card"><h3>Why tests failed lately</h3>${H.causes.length ? `<ul class="clean small">${H.causes.map((c) => `<li><b>${c.tests}×</b> ${esc(c.title)}<span class="muted"> - in ${c.runs} run(s)</span></li>`).join('')}</ul>` : '<p class="muted small">No failures in the last runs.</p>'}</div>
+        <div class="card"><h3>Slowest tests</h3>${H.slowest.length ? `<table class="small">${H.slowest.map((s) => `<tr><td><code>${esc(s.test)}</code></td><td>${mins(s.avgMs)}</td><td class="muted">${s.runs} run(s)</td></tr>`).join('')}</table>` : '<p class="muted small">No timings yet.</p>'}</div>
+        <div class="card"><h3>By app language</h3>${H.languages.length ? `<table class="small">${H.languages.map((l) => `<tr><td><b>${esc(l.lang)}</b></td><td><span class="badge ${l.status === 'passed' ? 'ok' : 'bad'}">${l.passed} of ${l.total} passed</span></td><td class="muted">${esc(new Date(l.at).toLocaleDateString())}</td></tr>`).join('')}</table>` : '<p class="muted small">No run chose an app language yet (Run tests: App language, or "All languages").</p>'}</div>
+      </div>
+      ${P.unstable.length ? `<div class="card"><h3>Unstable lately</h3><p class="small">${P.unstable.map((u) => `<code>${esc(u)}</code>`).join(' ')}</p><p class="muted small">Failed, then passed when run again by themselves: usually timing or test data.</p></div>` : ''}`;
+  }
   async function loadDash() { try { S.dash = await call('dashboard'); } catch (e) { S.dash = { error: e.message }; } render(); }
   pages.dashboard = () => {
     const c = S.state.client;
@@ -1691,6 +1712,7 @@
         ${tile(D.locators.elements, 'known screen elements', (() => { const SRC = { framework: 'from your framework', locatorforge: 'from LocatorForge', screen: 'captured from screens', user: 'added by hand', healing: 'from self-healing' }; const e = Object.entries(D.locators.bySource); return e.length ? `${e.reduce((n, [, v]) => n + v, 0)} ways to find them: ${e.map(([k, v]) => `${v} ${esc(SRC[k] || k)}`).join(', ')}` : ''; })() + (D.locators.broken ? ` · ${D.locators.broken} marked broken` : ''))}
       </div>
       <h2>Last runs</h2><div class="card">${bars}</div>
+      ${healthCards(D.health)}
       <div class="grid2">
         <div class="card"><h3>Failing now</h3>${D.failingNow.length ? `<ul class="clean small">${D.failingNow.map((f) => `<li><b>${esc(f.id)}</b> — ${esc(f.message || '')}</li>`).join('')}</ul>` : '<p class="muted small">Nothing is failing in its latest run.</p>'}</div>
         <div class="card"><h3>Unstable (flaky)</h3><p class="muted small">Passed and failed in recent runs without changes — often timing or test-data problems.</p>${D.flaky.length ? `<ul class="clean small">${D.flaky.map((f) => `<li><b>${esc(f.id)}</b> <code>${esc(f.pattern)}</code></li>`).join('')}</ul>` : '<p class="muted small">None found.</p>'}</div>

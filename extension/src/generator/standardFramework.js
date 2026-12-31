@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const GENERATOR_VERSION = 9;
+const GENERATOR_VERSION = 10;
 /** The agent's runtime (self-healing) is shipped inside each project under lib-repo/, so no internet or setup is needed. */
 const { teamPom, TEAM } = require('./teamPom');
 const RUNTIME = { groupId: 'com.mobileagent', artifactId: 'mobile-agent-runtime', version: '0.1.0' };
@@ -301,6 +301,8 @@ public final class DriverManager {
     private static final ThreadLocal<AppiumDriver> DRIVER = new ThreadLocal<>();
     private static final ThreadLocal<Long> STARTED = new ThreadLocal<>();
     private static final ThreadLocal<String> APP_PACKAGE = new ThreadLocal<>();
+    /** framework v10: every open session, so the end of the run closes those of other test threads too (parallel runs). */
+    private static final java.util.Set<AppiumDriver> ALL = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Set once a reset left the app stuck on its first screen: the rest of the run uses a new session per test. */
     private static volatile boolean resetUnreliable;
 
@@ -328,6 +330,7 @@ public final class DriverManager {
                 ? new AndroidDriver(url, withExtraCapabilities(androidOptions()))
                 : new IOSDriver(url, withExtraCapabilities(iosOptions()));
             DRIVER.set(driver);
+            ALL.add(driver);
             STARTED.set(System.currentTimeMillis());
             if (driver instanceof AndroidDriver) {
                 try {
@@ -436,6 +439,20 @@ public final class DriverManager {
         }
     }
 
+    /** Closes every session still open (end of the run): with parallel tests each thread had its own. */
+    public static void quitAll() {
+        quit();
+        for (AppiumDriver other : ALL.toArray(new AppiumDriver[0])) {
+            try {
+                other.quit();
+            } catch (org.openqa.selenium.WebDriverException e) {
+                LOG.warn("Could not close a session: {}", e.getMessage());
+            } finally {
+                ALL.remove(other);
+            }
+        }
+    }
+
     public static void quit() {
         AppiumDriver driver = DRIVER.get();
         if (driver == null) {
@@ -444,6 +461,7 @@ public final class DriverManager {
         try {
             driver.quit();
         } finally {
+            ALL.remove(driver);
             DRIVER.remove();
             STARTED.remove();
             APP_PACKAGE.remove();
@@ -600,8 +618,16 @@ import ${base}.locators.Busy;
 import ${base}.reporting.Evidence;
 import io.appium.java_client.AppiumBy;
 import io.appium.java_client.AppiumDriver;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.Normalizer;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.openqa.selenium.By;
 import org.openqa.selenium.StaleElementReferenceException;
@@ -680,6 +706,12 @@ public final class AppLanguage {
             LOG.info("The app is already in {}", lang);
             return;
         }
+        // framework v10: with no check stored for the new or the old language, the texts that change with the switch
+        // are learned (target/app-language-learned.properties); the agent stores them in the config after the run
+        String was = pick(options, now) == null ? null : nameOf(options, now);
+        boolean learnNew = check == null && Config.getBoolean("language.learn", true);
+        boolean learnOld = was != null && pick(Config.withPrefix("language.check."), now) == null && Config.getBoolean("language.learn", true);
+        Map<String, Boolean> before = learnNew || learnOld ? texts(driver) : null;
         open.click();
         WebElement entry = waitFor(driver, by(option), 15);
         if (entry == null && !option.startsWith("text:")) {
@@ -698,6 +730,108 @@ public final class AppLanguage {
             throw new IllegalStateException("After choosing " + lang + ", the language button still shows '" + now + "': the language did not change.");
         }
         LOG.info("App language set to {} (was {})", lang, now);
+        if (before != null) {
+            learn(driver, before, learnNew ? nameOf(options, lang) : null, learnOld ? was : null, options);
+        }
+    }
+
+    /** Texts on the screen now (page source), each with whether it can be tapped. */
+    static Map<String, Boolean> texts(AppiumDriver driver) {
+        Map<String, Boolean> out = new LinkedHashMap<>();
+        String src;
+        try {
+            src = driver.getPageSource();
+        } catch (WebDriverException e) {
+            return out;
+        }
+        int at = 0;
+        while (true) {
+            int a = src.indexOf('<', at);
+            int b = a < 0 ? -1 : src.indexOf('>', a);
+            if (b < 0) {
+                return out;
+            }
+            String tag = src.substring(a, b);
+            at = b + 1;
+            String t = attr(tag, "text");
+            if (t.isEmpty()) {
+                t = attr(tag, "label");
+            }
+            if (t.isEmpty()) {
+                continue;
+            }
+            boolean tap = "true".equals(attr(tag, "clickable")) || tag.startsWith("<XCUIElementTypeButton");
+            out.put(t, out.getOrDefault(t, false) || tap);
+        }
+    }
+
+    private static String attr(String tag, String name) {
+        String key = " " + name + "=" + '"';
+        int i = tag.indexOf(key);
+        if (i < 0) {
+            return "";
+        }
+        int from = i + key.length();
+        int to = tag.indexOf('"', from);
+        if (to < 0) {
+            return "";
+        }
+        return tag.substring(from, to).replace("&quot;", String.valueOf('"')).replace("&#39;", "'").replace("&apos;", "'")
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim();
+    }
+
+    /** A text only one of the two screens shows: words, no numbers (times, amounts), not a language name. */
+    static String proof(Map<String, Boolean> mine, Map<String, Boolean> other, Map<String, String> options) {
+        String first = null;
+        for (Map.Entry<String, Boolean> e : mine.entrySet()) {
+            String t = e.getKey();
+            if (other.containsKey(t) || t.length() < 3 || t.length() > 40 || t.matches(".*[0-9].*") || pick(options, t) != null) {
+                continue;
+            }
+            int letters = t.replaceAll("[^\\\\p{L}]", "").length();
+            if (letters < 3) {
+                continue;
+            }
+            if (e.getValue()) {
+                return t;   // a button: the steadiest text of a screen
+            }
+            if (first == null) {
+                first = t;
+            }
+        }
+        return first;
+    }
+
+    private static void learn(AppiumDriver driver, Map<String, Boolean> before, String newName, String oldName, Map<String, String> options) {
+        Map<String, Boolean> after = texts(driver);
+        Map<String, String> found = new LinkedHashMap<>();
+        String n = newName == null ? null : proof(after, before, options);
+        String o = oldName == null ? null : proof(before, after, options);
+        if (n != null) {
+            found.put(newName, n);
+        }
+        if (o != null) {
+            found.put(oldName, o);
+        }
+        if (found.isEmpty()) {
+            return;
+        }
+        Path file = Paths.get("target", "app-language-learned.properties");
+        String bs = String.valueOf((char) 92);
+        try {
+            Files.createDirectories(file.getParent());
+            List<String> lines = Files.exists(file) ? new ArrayList<>(Files.readAllLines(file, StandardCharsets.UTF_8)) : new ArrayList<>();
+            for (Map.Entry<String, String> e : found.entrySet()) {
+                String key = "language.check." + e.getKey().replace(" ", bs + " ");
+                if (lines.stream().noneMatch(l -> l.startsWith(key + "="))) {
+                    lines.add(key + "=text:" + e.getValue());
+                    LOG.info("Learned what shows the app is in {}: {}", e.getKey(), e.getValue());
+                }
+            }
+            Files.write(file, lines, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            LOG.warn("Could not keep the learned language checks: {}", e.getMessage());
+        }
     }
 
     /** The value stored for a language, found by its name with or without accents, in any letter case. */
@@ -822,6 +956,146 @@ public final class AppLanguage {
                 LOG.info("Still loading (spinner shown): waiting longer for {}", by);
             }
         }
+    }
+}
+`);
+
+  add(`src/test/java/${P}/core/LoginGuard.java`, `
+package ${base}.core;
+
+import ${base}.config.Config;
+import ${base}.locators.Busy;
+import io.appium.java_client.AppiumDriver;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
+import java.util.Map;
+import java.util.regex.Pattern;
+import org.openqa.selenium.TimeoutException;
+import org.openqa.selenium.WebDriverException;
+import org.openqa.selenium.support.ui.WebDriverWait;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.testng.SkipException;
+
+/**
+ * Framework v10: protects the test account. When the app refuses a login (it shows its own message: "Something went
+ * wrong", "Wrong PIN", "Account blocked"...), the test fails at once with that message, and every later login of the
+ * same run is skipped - each new try would submit the PIN again, and a few wrong tries lock the account.
+ * login.guard=false turns it off; login.maxFailures (default 1) is how many refused logins a run accepts;
+ * login.waitSeconds how long the app may take to answer.
+ */
+public final class LoginGuard {
+
+    private static final Logger LOG = LoggerFactory.getLogger(LoginGuard.class);
+    private static final Pattern APP_ERROR = Pattern.compile("(?i)error|wrong|fail|fall[oó]|incorrect|invalid|inv[aá]lid|denied|blocked|bloque|locked|expired|caducad|try again|int[eé]ntelo|no (se )?pudo|unable|not available|no disponible|erron|refus|échec|echec");
+    private static int refused;
+    private static volatile String stopped;
+    private static final ThreadLocal<Boolean> EXPECTED = new ThreadLocal<>();
+    private static final ThreadLocal<String> LAST = new ThreadLocal<>();
+
+    private LoginGuard() {
+    }
+
+    /** Before a login: skips the test when this run already stopped logging in. */
+    public static void before() {
+        String why = stopped;
+        if (why != null && Config.getBoolean("login.guard", true)) {
+            throw new SkipException("Not logged in again: " + why + " Another try may lock the test account. Check the login by hand, then run again (login.guard=false turns this off).");
+        }
+    }
+
+    /**
+     * A negative test: the next login is meant to be refused (wrong PIN, blocked user). Its message is kept for the
+     * test's check (lastRefusal()) instead of failing the test, and it does not stop the run's other logins.
+     */
+    public static void expectRefusal() {
+        EXPECTED.set(Boolean.TRUE);
+        LAST.remove();
+    }
+
+    /** The message of the last refused login of this test ("" when the app let it in or did not answer). */
+    public static String lastRefusal() {
+        String s = LAST.get();
+        return s == null ? "" : s;
+    }
+
+    /** The texts on the screen just before the login button is tapped. */
+    public static Map<String, Boolean> screen() {
+        return AppLanguage.texts(DriverManager.get());
+    }
+
+    /** After the login button: waits for the app's answer; fails with the app's message when it refused the login. */
+    public static void after(Map<String, Boolean> before) {
+        if (!Config.getBoolean("login.guard", true)) {
+            return;
+        }
+        AppiumDriver driver = DriverManager.get();
+        int seconds = Config.getInt("login.waitSeconds", Math.max(Config.getInt("wait.seconds", 15) * 2, 30));
+        String said;
+        try {
+            said = new WebDriverWait(driver, Duration.ofSeconds(seconds)).pollingEvery(Duration.ofMillis(700))
+                .ignoring(WebDriverException.class)
+                .until(d -> verdict(driver, before));
+        } catch (TimeoutException e) {
+            EXPECTED.remove();
+            return;   // the same screen, no message: the test's next step tells what happened
+        }
+        boolean expected = Boolean.TRUE.equals(EXPECTED.get());
+        EXPECTED.remove();
+        if (said.isEmpty()) {
+            return;   // the app moved on from the login screen
+        }
+        if (expected) {
+            LAST.set(said);
+            LOG.info("Login refused as the test expects: {}", said);
+            return;
+        }
+        refuse(said);
+    }
+
+    private static synchronized void refuse(String said) {
+        refused++;
+        String text = "the app refused a login with \\"" + said + "\\".";
+        if (refused >= Config.getInt("login.maxFailures", 1)) {
+            stopped = text;
+            Path file = Paths.get("target", "login-guard.txt");
+            try {
+                Files.createDirectories(file.getParent());
+                Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                LOG.warn("Could not note the stopped logins: {}", e.getMessage());
+            }
+            LOG.warn("Logins stopped for the rest of this run: {}", text);
+        }
+        throw new AssertionError("Login refused: the app said \\"" + said + "\\"." + (stopped != null ? " The other logins of this run are skipped, so the test account is not locked." : ""));
+    }
+
+    /** null: no answer yet; "": the app left the login screen; else the app's message. */
+    private static String verdict(AppiumDriver driver, Map<String, Boolean> before) {
+        if (Busy.shown(driver)) {
+            return null;
+        }
+        Map<String, Boolean> now = AppLanguage.texts(driver);
+        StringBuilder said = new StringBuilder();
+        for (String t : now.keySet()) {
+            if (!before.containsKey(t) && t.length() <= 200 && APP_ERROR.matcher(t).find()) {
+                said.append(said.length() > 0 ? " - " : "").append(t);
+            }
+        }
+        if (said.length() > 0) {
+            return said.toString();
+        }
+        int kept = 0;
+        for (String t : before.keySet()) {
+            if (now.containsKey(t)) {
+                kept++;
+            }
+        }
+        return before.isEmpty() || kept * 2 < before.size() ? "" : null;
     }
 }
 `);
@@ -1744,7 +2018,7 @@ public abstract class BaseTest {
 
     @AfterSuite(alwaysRun = true)
     public void afterSuite() {
-        DriverManager.quit();
+        DriverManager.quitAll();
     }
 
     private static String statusText(int status) {
@@ -1916,6 +2190,37 @@ function restoreMissingFramework(root, result) {
  * replaced; a changed file is kept and listed. No new files, no settings, test data, pom or scripts are touched.
  * Returns { from, to, updated, kept } (updated = [] when nothing was outdated).
  */
+/**
+ * Framework v10: adds LoginGuard to the agent-written flows/LoginFlow.java of a project, only when nobody changed the
+ * file (hash in generated.json) and every line it needs is where the agent put it. Returns the file's path or null.
+ */
+function addLoginGuard(root, basePackage, manifest, sha) {
+  if (!basePackage) return null;
+  for (const jr of ['src/test/java', 'src/main/java']) {
+    const rel = `${jr}/${basePackage.replace(/\./g, '/')}/flows/LoginFlow.java`;
+    const file = path.join(root, ...rel.split('/'));
+    let cur; try { cur = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (/LoginGuard/.test(cur) || !manifest[rel] || sha(cur) !== manifest[rel]) return null;
+    const nl = cur.includes('\r\n') ? '\r\n' : '\n';
+    const lines = cur.split(/\r?\n/);
+    const imp = lines.findIndex((l) => l.trim() === `import ${basePackage}.pages.LoginPage;`);
+    const sig = lines.findIndex((l) => /public static void login\(String \w+, String \w+\) \{/.test(l));
+    const tap = lines.findIndex((l) => /^\s+page\.tapLogIn\(\);\s*$/.test(l));
+    if (imp < 0 || sig < 0 || tap < 0 || !(imp < sig && sig < tap)) return null;
+    const ind = /^(\s*)/.exec(lines[tap])[1];
+    lines.splice(tap + 1, 0, `${ind}LoginGuard.after(shown);   // fails at once with the app's own message when it refuses the login`);
+    lines.splice(tap, 0, `${ind}Map<String, Boolean> shown = LoginGuard.screen();`);
+    lines.splice(sig + 1, 0, `${ind}LoginGuard.before();   // skips the test when the app already refused a login in this run (the account may lock)`);
+    lines.splice(imp + 1, 0, 'import java.util.Map;');
+    lines.splice(imp, 0, `import ${basePackage}.core.LoginGuard;`);
+    const out = lines.join(nl);
+    fs.writeFileSync(file, out);
+    manifest[rel] = sha(out);
+    return rel;
+  }
+  return null;
+}
+
 function upgradeFramework(root, result) {
   const crypto = require('crypto'); const sha = (t) => crypto.createHash('sha1').update(t).digest('hex');
   const markerPath = path.join(root, '.mobile-agent', 'framework.json');
@@ -1943,6 +2248,11 @@ function upgradeFramework(root, result) {
     fs.writeFileSync(file, f.content);
     manifest[f.path] = sha(f.content);
     updated.push(f.path);
+  }
+  // framework v10: the agent's own LoginFlow (unchanged since the agent wrote it) gets the login guard
+  if (from < 10 && GENERATOR_VERSION >= 10) {
+    const rel = addLoginGuard(root, marker.basePackage, manifest, sha);
+    if (rel) updated.push(rel);
   }
   fs.writeFileSync(mpath, JSON.stringify(manifest, null, 1));
   marker.generatorVersion = GENERATOR_VERSION; marker.upgradedAt = new Date().toISOString();

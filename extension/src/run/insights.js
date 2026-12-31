@@ -99,8 +99,12 @@ function loginTrouble(runs, { within = 3 } = {}) {
     if (!hit) break;
     bad.push({ id: r.id, said: hit.error.appSaid || hit.error.plain.text });
   }
-  if (bad.length < 2) return null;
-  return { runs: bad.map((b) => b.id), said: bad[0].said, text: `The last ${bad.length} runs failed at login with the app saying "${short(bad[0].said, 120)}". Running again submits the PIN again and may lock the test account. Check that the login service and the account work (log in by hand once), then run.` };
+  // 0.10.30: one run is enough when the framework stopped the logins (LoginGuard) or the app named its server or a
+  // locked account - another PIN try then helps nothing and may lock the account
+  const serious = recent[0] && (recent[0].loginStopped || (bad[0] && /went wrong|server|blocked|locked|bloque|suspend|too many|demasiados/i.test(bad[0].said)));
+  if (!bad.length && recent[0] && recent[0].loginStopped) bad.push({ id: recent[0].id, said: recent[0].loginStopped.replace(/^the app refused a login with "?|"?\.$/g, '') });
+  if (bad.length < (serious ? 1 : 2)) return null;
+  return { runs: bad.map((b) => b.id), said: bad[0].said, text: `${bad.length === 1 ? 'The last run' : `The last ${bad.length} runs`} failed at login with the app saying "${short(bad[0].said, 120)}". Running again submits the PIN again and may lock the test account. Check that the login service and the account work (log in by hand once), then run.` };
 }
 
 module.exports = { causeOf, groupFailures, headline, rerunCandidates, markUnstable, loginTrouble };

@@ -106,7 +106,7 @@ test('cloud video: each failed test gets the session that started before it (Tes
 test('app language (framework v9): AppLanguage after every app start, languages offered on the Run page', () => {
   const fsx = require('fs'); const osx = require('os'); const px = require('path');
   const S = require('../src/generator/standardFramework');
-  assert.strictEqual(S.GENERATOR_VERSION, 9);
+  assert.strictEqual(S.GENERATOR_VERSION, 10);
   const r = S.generateStandardFramework({ clientName: 'Demo', clientId: 'demo', javaVersion: 11, app: { androidPackage: 'com.x' }, environments: [{ name: 'uat' }] });
   const lang = r.files.find((f) => /core\/AppLanguage\.java$/.test(f.path));
   assert.ok(lang); assert.match(lang.content, /Config\.withPrefix\("language\.option\."\)/); assert.ok(lang.content.includes('replaceAll("' + String.fromCharCode(92, 92) + 'p{M}+", "")'));

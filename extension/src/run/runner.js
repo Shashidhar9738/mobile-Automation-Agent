@@ -76,9 +76,19 @@ function discoverRunOptions(root, scan, { generated = false } = {}) {
     const langs = new Set();
     for (const f of walk(path.join(root, 'src', 'test', 'resources', 'config'), (p) => /\.properties$/.test(p))) {
       let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
-      for (const m of t.matchAll(/^\s*language\.option\.([^=:\s]+)\s*[=:]/gm)) langs.add(m[1]);
+      for (const m of t.matchAll(/^\s*language\.option\.((?:\\.|[^=:\s\\])+)\s*[=:]/gm)) langs.add(m[1].replace(/\\(.)/g, '$1'));
     }
-    if (langs.size) props.set('app.language', { name: 'app.language', default: '', uses: 99, options: [...langs], hint: 'the app\'s language for this run: the app is switched on its first screen before every test (empty: as the app opens)' });
+    if (langs.size) {
+      props.set('app.language', { name: 'app.language', default: '', uses: 99, options: [...langs], label: 'App language', emptyLabel: 'As the app opens',
+        all: langs.size >= 2 ? 'All languages, one run after another' : undefined,
+        hint: 'the app\'s language for this run: the app is switched on its first screen before every test (empty: as the app opens)' });
+    }
+    // framework v10: tests of different classes on several cloud phones at the same time (each its own session)
+    let gv = 0; try { gv = Number(JSON.parse(fs.readFileSync(path.join(root, '.mobile-agent', 'framework.json'), 'utf8')).generatorVersion) || 0; } catch { /* not agent-made */ }
+    if (gv >= 10) {
+      props.set('maa.phones', { name: 'maa.phones', default: '', uses: 98, options: ['2', '3'], label: 'Phones at once', emptyLabel: '1 (tests one after another)',
+        hint: 'cloud runs: test classes run side by side, each on its own cloud phone (your plan must allow that many sessions at once). A run on this computer uses 1.' });
+    }
   }
   return { suites: suites.sort((a, b) => a.file.localeCompare(b.file)), suiteProp, suiteFixed, props: [...props.values()].sort((a, b) => b.uses - a.uses).slice(0, 25), generated };
 }
@@ -380,4 +390,12 @@ function appMessage(xml) {
   return texts.length ? texts.slice(0, 3).join(' - ') : null;
 }
 
-module.exports = { appMessage, tunnelNoAnswer, tunnelUnreachable, explainFailure, offlineMissing, suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };
+/** 0.10.30: a suite run with its test classes side by side on n phones: parallel="classes" thread-count="n" on <suite>. */
+function parallelSuite(xml, n) {
+  return String(xml).replace(/<suite\b([^>]*)>/, (all, attrs) => {
+    const rest = attrs.replace(/\s(parallel|thread-count)\s*=\s*"[^"]*"/g, '').replace(/\s*\/?$/, '');
+    return `<suite${rest} parallel="classes" thread-count="${n}">`;
+  });
+}
+
+module.exports = { parallelSuite, appMessage, tunnelNoAnswer, tunnelUnreachable, explainFailure, offlineMissing, suiteModules, filterSuite, discoverTests, redactKeys, isSensitiveText, discoverRunOptions, buildArgs, failedTests, sensitiveTests, parseTestngResults, collectArtifacts, RunManager, SENSITIVE };
