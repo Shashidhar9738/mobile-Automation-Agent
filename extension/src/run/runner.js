@@ -252,13 +252,25 @@ class RunManager {
     const c = commandFor(o.mvn, o.args);
     fs.mkdirSync(path.dirname(o.logFile), { recursive: true });
     const log = fs.createWriteStream(o.logFile);
-    const child = spawn(c.file, c.args, { cwd: o.cwd, env: o.env, windowsHide: true, windowsVerbatimArguments: c.verbatim });
+    // Maven prints in UTF-8 (Java 18+ prints in the Windows code page by default: "Español" became "Espa?ol" in the
+    // run log and in "The app showed: ..."); a person's own MAVEN_OPTS are kept
+    const env = { ...(o.env || process.env) };
+    const mo = String(env.MAVEN_OPTS || '');
+    if (!/stdout\.encoding/.test(mo)) env.MAVEN_OPTS = `${mo} -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`.trim();
+    const child = spawn(c.file, c.args, { cwd: o.cwd, env, windowsHide: true, windowsVerbatimArguments: c.verbatim });
     const entry = { child, cancelled: false };
     this.active.set(id, entry);
     let buf = ''; let batch = []; let timer = null;
     const flush = () => { timer = null; if (batch.length && o.onLines) o.onLines(batch); batch = []; };
+    // one decoder per stream: a letter split between two chunks of output (ñ, é, Arabic...) stays whole
+    const { StringDecoder } = require('string_decoder');
+    const decoders = new Map();
+    const onDataOf = (name) => (d) => {
+      if (!decoders.has(name)) decoders.set(name, new StringDecoder('utf8'));
+      onData(decoders.get(name).write(d));
+    };
     const onData = (d) => {
-      let s = d.toString();
+      let s = String(d);
       for (const x of o.redact || []) {
         if (!x) continue;
         s = s.split(x).join('****');
@@ -270,7 +282,7 @@ class RunManager {
       const parts = buf.split(/\r?\n/); buf = parts.pop();
       batch.push(...parts); if (!timer) timer = setTimeout(flush, 300);
     };
-    child.stdout.on('data', onData); child.stderr.on('data', onData);
+    child.stdout.on('data', onDataOf('out')); child.stderr.on('data', onDataOf('err'));
     return new Promise((resolve) => {
       const done = (code) => {
         if (buf) batch.push(buf); flush(); log.end();

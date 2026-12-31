@@ -597,6 +597,7 @@ package ${base}.core;
 
 import ${base}.config.Config;
 import ${base}.locators.Busy;
+import ${base}.reporting.Evidence;
 import io.appium.java_client.AppiumBy;
 import io.appium.java_client.AppiumDriver;
 import java.text.Normalizer;
@@ -650,11 +651,29 @@ public final class AppLanguage {
             throw new IllegalStateException("app.language is set, but language.open (the element that opens the language list) is not in the config.");
         }
         String check = pick(Config.withPrefix("language.check."), lang);
-        int seconds = Config.getInt("language.waitSeconds", Math.max(30, Config.getInt("wait.seconds", 15) * 2));
+        // the language button is on the app's first screen: wait as long as the app may take to start (splash screen, slow server)
+        int seconds = Config.getInt("language.waitSeconds", Math.max(Config.getInt("android.appWaitSeconds", 60), Config.getInt("wait.seconds", 15) * 2));
+        try {
+            switchTo(lang, option, opener, check, seconds);
+        } catch (RuntimeException e) {
+            // the test never started: keep the screen as evidence, like a failed test
+            Evidence.captureFailure("app-language-" + plain(lang).replaceAll("[^a-z0-9]+", "-"));
+            throw e;
+        }
+    }
+
+    private static void switchTo(String lang, String option, String opener, String check, int seconds) {
+        Map<String, String> options = Config.withPrefix("language.option.");
         AppiumDriver driver = DriverManager.get();
-        WebElement open = waitFor(driver, by(opener), seconds);
+        // the first of: the language button, or the proof that the app is already in the wanted language (some apps
+        // leave the button out of the element tree now and then, and then no switch is needed anyway)
+        WebElement open = check == null ? waitFor(driver, by(opener), seconds) : waitForAny(driver, by(opener), by(check), seconds);
+        if (open != null && check != null && !matches(open, by(opener), driver)) {
+            LOG.info("The app is already in {} ({} is shown)", lang, check);
+            return;
+        }
         if (open == null) {
-            throw new IllegalStateException("The language button (" + opener + ") did not appear within " + seconds + " s: the app is not on the screen where the language is chosen.");
+            throw new IllegalStateException("The language button (" + opener + ") did not appear within " + seconds + " s: the app is not on the screen where the language is chosen (language.waitSeconds sets the wait).");
         }
         String now = textOf(open);
         if (plain(now).equals(plain(lang)) || (option.startsWith("text:") && plain(now).equals(plain(option.substring(5))))) {
@@ -716,6 +735,41 @@ public final class AppLanguage {
             default:
                 String q = v.contains("'") ? "concat('" + v.replace("'", "', \\"'\\", '") + "')" : "'" + v + "'";
                 return By.xpath("//*[@text=" + q + " or @label=" + q + " or @name=" + q + "]");
+        }
+    }
+
+    /** The first displayed element of a or b (a wins when both are there). */
+    private static WebElement waitForAny(AppiumDriver driver, By a, By b, int seconds) {
+        long busyEnd = System.currentTimeMillis() + Config.getInt("wait.busySeconds", 120) * 1000L;
+        while (true) {
+            try {
+                return new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        for (By by : new By[] {a, b}) {
+                            for (WebElement e : d.findElements(by)) {
+                                if (e.isDisplayed()) {
+                                    return e;
+                                }
+                            }
+                        }
+                        return null;
+                    });
+            } catch (TimeoutException slow) {
+                if (System.currentTimeMillis() >= busyEnd || !Busy.shown(driver)) {
+                    return null;
+                }
+                LOG.info("Still loading (spinner shown): waiting longer for {} or {}", a, b);
+            }
+        }
+    }
+
+    /** Is this element one that the locator finds? */
+    private static boolean matches(WebElement e, By by, AppiumDriver driver) {
+        try {
+            return driver.findElements(by).contains(e);
+        } catch (WebDriverException ex) {
+            return false;
         }
     }
 
