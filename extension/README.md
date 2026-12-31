@@ -41,6 +41,7 @@ Copilot**. No other AI subscription or key is needed.
 | Run tests | Failures that look like timing (element late or not found) run once more by themselves; a test that then passes is marked **unstable**, not failed. Never for money, account or login tests, a failed check or the app's own error |
 | Reports & history | **Failures by cause**: "12 of 14 failures have one cause", with one thing to do per cause |
 | Reports & history | Per failed test: the **LambdaTest video**, **what is on the screen instead** of a missing element (pick it as its new locator), and a **Jira bug** in one click (steps, expected, actual, the app's message, device, screenshot), or the text to paste |
+| Run tests: App language | Run the tests in any of the app's languages. The agent finds how to change the language in your captured screens (the language button and the list) and stores the steps in the project's config by itself; choose **App language** on the Run page and the app is switched before every test (framework v9, agent-made projects) |
 | Generate scripts | **Try it now**: run a freshly generated test straight away on the device of your last run |
 | Run tests | **Run on several devices** one after another, results side by side; **Jenkins / GitHub Actions** pipeline files to run every night |
 | Getting started | A **demo client** with LambdaTest's sample app (the whole flow without VPN or test accounts), a **diagnostics file** without secrets, and a notice when a newer version is available |

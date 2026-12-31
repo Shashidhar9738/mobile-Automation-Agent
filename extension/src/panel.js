@@ -30,6 +30,7 @@ const DEVACT = require('./env/deviceActions');
 const tools = require('./env/tools');
 const SPEED = require('./env/deviceSpeed');
 const REC = require('./gen/recorder');
+const LANGSTEPS = require('./gen/languageSteps');
 const { generateStandardFramework, writeFramework, packageSegment, classSegment, testDataJava, installRuntime, runDraftsJava, RUN_DRAFTS_SERVICE, restoreMissingFramework, upgradeFramework, frameworkVersionOf, GENERATOR_VERSION } = require('./generator/standardFramework');
 
 /** 0.10.28: true when the project's config leaves app.session at its default ("method" or not set). */
@@ -1220,6 +1221,18 @@ Panel.prototype.stopKeptTunnels = function stopKeptTunnels() {
  * 0.10.28: an agent-made project written by an older framework version gets the newer framework Java files - only files
  * nobody changed since the agent wrote them; asks first (once per client per session). Returns the upgrade result or null.
  */
+/** Framework v9: finds the app's language steps in the client's screens and stores them in the project's config. */
+Panel.prototype.storeLanguageSteps = function storeLanguageSteps(clientId, root) {
+  try {
+    if ((frameworkVersionOf(root) || 0) < 9) return null;
+    const r = LANGSTEPS.ensure(this.store.dir(clientId), root);
+    if (r && r.written.length) {
+      this.post({ type: 'notice', text: `App language: the steps to switch the app to ${Object.keys(r.steps.options).join(', ')} were found in your captured screens and stored in ${r.written.map((f) => `config/${f}`).join(', ')}. Choose the language on the Run page.` });
+    }
+    return r;
+  } catch (e) { return null; }
+};
+
 Panel.prototype.offerFrameworkUpgrade = async function offerFrameworkUpgrade(root, clientId, { ask = true } = {}) {
   const v = frameworkVersionOf(root);
   if (v === null || v >= GENERATOR_VERSION) return null;
@@ -1239,6 +1252,7 @@ Panel.prototype.offerFrameworkUpgrade = async function offerFrameworkUpgrade(roo
   this.post({ type: 'notice', text: r.blocked
     ? `Framework not updated: ${r.kept.map((x) => x.split('/').pop()).join(', ')} was changed by someone, and the framework files work together. The run goes on with the current framework; to update, undo those changes or apply v${r.to} by hand.`
     : `Framework updated to v${r.to}: ${r.updated.length} file(s) replaced or added.` });
+  if (!r.blocked) this.storeLanguageSteps(clientId || this.activeId(), root);
   return r;
 };
 
@@ -1738,6 +1752,9 @@ Object.assign(Panel.prototype.handlers, {
     const scan = this.store.readJson(ctx.id, 'framework-scan.json') || {};
     const profile = this.store.readJson(ctx.id, 'framework-profile.json') || {};
     const generated = profile.source === 'generated';
+    // framework v9: the steps to change the app's language are found in the captured screens and stored in the
+    // project's config once (never over lines a person wrote), so the Run page can offer App language
+    if (generated) this.storeLanguageSteps(ctx.id, fw.path);
     const opts = RUN.discoverRunOptions(fw.path, scan, { generated });
     const settings = this.store.readJson(ctx.id, 'run-settings.json') || {};
     const d = this.lastDoctor || (this.lastDoctor = await doctor.diagnose({ toolsDir: this.toolsDir() }));
@@ -1871,6 +1888,9 @@ Object.assign(Panel.prototype.handlers, {
       cloud = CLOUD.runSetup(cfg, key, { generated: profile.source === 'generated', teamMobile: teamReadsRunOverrides(fw.path), runName: `${ctx.client.name} - ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, platform: (props || {}).platform });
     }
     const allProps = { ...(props || {}), ...(cloud ? cloud.props : {}) };
+    // framework v9: the language goes to Maven without accents (Español -> Espanol): the Windows command line can garble
+    // them, and the framework matches names with or without accents
+    if (allProps['app.language']) allProps['app.language'] = String(allProps['app.language']).normalize('NFD').replace(/[̀-ͯ]/g, '');
     if (draftsChosen.length) allProps['maa.runDrafts'] = '*';   // only the tests named in -Dtest run, so * cannot switch on others
     if (cloud) { delete allProps['android.udid']; delete allProps['ios.udid']; }
     const tInfo = cloud && ctx.client.cloud.provider === 'lambdatest' ? LTTUNNEL.tunnelInfo(fw.path, { generated: profile.source === 'generated', toolsDir: this.toolsDir(), clientId: ctx.id }) : null;
@@ -1891,6 +1911,10 @@ Object.assign(Panel.prototype.handlers, {
     }
     // 0.10.28: an agent-made project on an older framework is offered the newer one (only files nobody changed)
     if (profile.source === 'generated') await this.offerFrameworkUpgrade(fw.path, ctx.id);
+    if (allProps['app.language'] && (frameworkVersionOf(fw.path) || 0) < 9) {
+      this.post({ type: 'notice', text: 'App language needs framework v9 in the project (update it when asked); this run goes on in the language the app opens with.' });
+      delete allProps['app.language'];
+    }
     // 0.10.28: framework v8 keeps ONE phone session for the whole run and resets the app (data cleared) before each
     // test, instead of a new cloud phone per test (20-30 s each). A person's own app.session in config or the run wins.
     if (profile.source === 'generated' && !String(allProps['app.session'] || '').trim() && (frameworkVersionOf(fw.path) || 0) >= 8

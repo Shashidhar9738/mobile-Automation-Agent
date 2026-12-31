@@ -1452,7 +1452,12 @@
         : '<p class="muted small">No test case has been automated yet (drafts cannot run). Use <button class="btn link" data-go="generator">Generate scripts</button>, or run a suite file.</p>')
         : ''}</div>`;
     const propRow = (pr) => {
-      const list = pr.name === 'env' && P.environments.length ? P.environments : /udid|device/i.test(pr.name) ? devs.map((d) => d.udid) : [];
+      // a setting with a fixed choice (the app's language: the languages whose steps are stored in the config)
+      if (pr.options && pr.options.length) {
+        return `<tr><td><b>App language</b> <code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
+          <td><select data-rprop="${esc(pr.name)}" data-css="max-width:320px"><option value="">As the app opens</option>${pr.options.map((o) => `<option value="${esc(o)}" ${R.props[pr.name] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></td></tr>`;
+      }
+      const list =pr.name === 'env' && P.environments.length ? P.environments : /udid|device/i.test(pr.name) ? devs.map((d) => d.udid) : [];
       return `<tr><td><code>${esc(pr.name)}</code>${pr.hint ? `<br><span class="muted">${esc(pr.hint)}</span>` : ''}</td>
         <td><input type="text" data-rprop="${esc(pr.name)}" value="${esc(R.props[pr.name] || '')}" placeholder="${esc(pr.default ? `default: ${pr.default}` : 'leave empty for the project default')}" ${list.length ? `list="dl-${esc(pr.name)}"` : ''} data-css="max-width:320px">
         ${list.length ? `<datalist id="dl-${esc(pr.name)}">${list.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>` : ''}</td></tr>`;

@@ -72,6 +72,13 @@ function discoverRunOptions(root, scan, { generated = false } = {}) {
       if (!props.has(name)) props.set(name, { name, default: '', uses: 0, hint });
       else props.get(name).hint = hint;
     }
+    // framework v9: the languages whose switching steps are stored in config/*.properties (language.option.<name>)
+    const langs = new Set();
+    for (const f of walk(path.join(root, 'src', 'test', 'resources', 'config'), (p) => /\.properties$/.test(p))) {
+      let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      for (const m of t.matchAll(/^\s*language\.option\.([^=:\s]+)\s*[=:]/gm)) langs.add(m[1]);
+    }
+    if (langs.size) props.set('app.language', { name: 'app.language', default: '', uses: 99, options: [...langs], hint: 'the app\'s language for this run: the app is switched on its first screen before every test (empty: as the app opens)' });
   }
   return { suites: suites.sort((a, b) => a.file.localeCompare(b.file)), suiteProp, suiteFixed, props: [...props.values()].sort((a, b) => b.uses - a.uses).slice(0, 25), generated };
 }

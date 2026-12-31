@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const GENERATOR_VERSION = 8;
+const GENERATOR_VERSION = 9;
 /** The agent's runtime (self-healing) is shipped inside each project under lib-repo/, so no internet or setup is needed. */
 const { teamPom, TEAM } = require('./teamPom');
 const RUNTIME = { groupId: 'com.mobileagent', artifactId: 'mobile-agent-runtime', version: '0.1.0' };
@@ -124,6 +124,11 @@ function generateStandardFramework(o) {
       'ios.deviceName=iPhone',
       '# ios.platformVersion=',
       '# ios.udid=',
+      '',
+      '# The app\'s language for a run (framework v9): -Dapp.language=<name> switches the app before every test with these steps.',
+      '# language.open = the element that opens the language list; one language.option.<name> per language; language.check.<name> optional.',
+      '# Forms: id:, accessibilityId:, xpath:, text:   e.g. language.open=accessibilityId:selected language / language.option.Español=text:Español',
+      'app.language=',
       '',
       '# Cloud devices or extra Appium settings (LambdaTest, BrowserStack, Sauce Labs, your own grid...):',
       '# point appium.url at the provider and add any capability as capability.<name>=value.',
@@ -583,6 +588,186 @@ public final class Busy {
             return false;
         }
         return false;
+    }
+}
+`);
+
+  add(`src/test/java/${P}/core/AppLanguage.java`, `
+package ${base}.core;
+
+import ${base}.config.Config;
+import ${base}.locators.Busy;
+import io.appium.java_client.AppiumBy;
+import io.appium.java_client.AppiumDriver;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.util.Map;
+import org.openqa.selenium.By;
+import org.openqa.selenium.StaleElementReferenceException;
+import org.openqa.selenium.TimeoutException;
+import org.openqa.selenium.WebDriverException;
+import org.openqa.selenium.WebElement;
+import org.openqa.selenium.support.ui.WebDriverWait;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Framework v9: the app's language for a run. With -Dapp.language=Español (or app.language in config/&lt;env&gt;.properties)
+ * the app is switched before every test, with the steps stored in the config:
+ * <pre>
+ * language.open=accessibilityId:selected language      the element that opens the language list (shows the current one)
+ * language.option.Español=text:Español                   the entry to tap, one line per language
+ * language.check.Español=text:Iniciar sesión             optional: what proves the switch worked
+ * </pre>
+ * Locator forms: id:, accessibilityId:, xpath:, text: (exact text). The name may be written without accents
+ * (Espanol = Español). Empty app.language: the app stays in the language it opens with.
+ */
+public final class AppLanguage {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AppLanguage.class);
+
+    private AppLanguage() {
+    }
+
+    /** The language asked for this run ("" = as the app opens). */
+    public static String wanted() {
+        return Config.get("app.language", "").trim();
+    }
+
+    /** Switch the app to the wanted language, if one is asked and the app is not already in it. */
+    public static void apply() {
+        String lang = wanted();
+        if (lang.isEmpty()) {
+            return;
+        }
+        Map<String, String> options = Config.withPrefix("language.option.");
+        String option = pick(options, lang);
+        if (option == null) {
+            throw new IllegalStateException("app.language=" + lang + " is not one of the languages stored in the config (language.option.*): " + options.keySet());
+        }
+        String opener = Config.get("language.open", "");
+        if (opener.isEmpty()) {
+            throw new IllegalStateException("app.language is set, but language.open (the element that opens the language list) is not in the config.");
+        }
+        String check = pick(Config.withPrefix("language.check."), lang);
+        int seconds = Config.getInt("language.waitSeconds", Math.max(30, Config.getInt("wait.seconds", 15) * 2));
+        AppiumDriver driver = DriverManager.get();
+        WebElement open = waitFor(driver, by(opener), seconds);
+        if (open == null) {
+            throw new IllegalStateException("The language button (" + opener + ") did not appear within " + seconds + " s: the app is not on the screen where the language is chosen.");
+        }
+        String now = textOf(open);
+        if (plain(now).equals(plain(lang)) || (option.startsWith("text:") && plain(now).equals(plain(option.substring(5))))) {
+            LOG.info("The app is already in {}", lang);
+            return;
+        }
+        open.click();
+        WebElement entry = waitFor(driver, by(option), 15);
+        if (entry == null && !option.startsWith("text:")) {
+            entry = waitFor(driver, by("text:" + nameOf(options, lang)), 5);   // fallback: the language's name as shown
+        }
+        if (entry == null) {
+            throw new IllegalStateException("The language list has no entry " + option + " (app.language=" + lang + ").");
+        }
+        entry.click();
+        if (check != null) {
+            if (waitFor(driver, by(check), seconds) == null) {
+                throw new IllegalStateException("After choosing " + lang + ", " + check + " did not appear: the language did not change.");
+            }
+        } else if (!now.isEmpty() && !changed(driver, by(opener), now, seconds)) {
+            // no check stored: the language button shows the current language, so its text must change
+            throw new IllegalStateException("After choosing " + lang + ", the language button still shows '" + now + "': the language did not change.");
+        }
+        LOG.info("App language set to {} (was {})", lang, now);
+    }
+
+    /** The value stored for a language, found by its name with or without accents, in any letter case. */
+    static String pick(Map<String, String> byName, String lang) {
+        for (Map.Entry<String, String> e : byName.entrySet()) {
+            if (plain(e.getKey()).equals(plain(lang))) {
+                return e.getValue().trim();
+            }
+        }
+        return null;
+    }
+
+    /** The stored spelling of a language name ("Espanol" asked, "Español" stored). */
+    static String nameOf(Map<String, String> byName, String lang) {
+        for (String k : byName.keySet()) {
+            if (plain(k).equals(plain(lang))) {
+                return k;
+            }
+        }
+        return lang;
+    }
+
+    static String plain(String s) {
+        return Normalizer.normalize(s == null ? "" : s, Normalizer.Form.NFD).replaceAll("\\\\p{M}+", "").trim().toLowerCase();
+    }
+
+    static By by(String spec) {
+        int i = spec.indexOf(':');
+        String kind = i > 0 ? spec.substring(0, i).trim() : "text";
+        String v = i > 0 ? spec.substring(i + 1).trim() : spec.trim();
+        switch (kind) {
+            case "id": return AppiumBy.id(v);
+            case "accessibilityId": return AppiumBy.accessibilityId(v);
+            case "xpath": return By.xpath(v);
+            default:
+                String q = v.contains("'") ? "concat('" + v.replace("'", "', \\"'\\", '") + "')" : "'" + v + "'";
+                return By.xpath("//*[@text=" + q + " or @label=" + q + " or @name=" + q + "]");
+        }
+    }
+
+    /** True once the element shows another text than before (the app redrew in the new language). */
+    private static boolean changed(AppiumDriver driver, By by, String before, int seconds) {
+        try {
+            return new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                .ignoring(StaleElementReferenceException.class)
+                .until(d -> {
+                    for (WebElement e : d.findElements(by)) {
+                        if (e.isDisplayed() && !textOf(e).isEmpty() && !textOf(e).equals(before)) {
+                            return true;
+                        }
+                    }
+                    return null;
+                });
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    private static String textOf(WebElement e) {
+        try {
+            String t = e.getText();
+            return t == null ? "" : t;
+        } catch (WebDriverException ex) {
+            return "";
+        }
+    }
+
+    /** The first displayed element, waiting longer while the app shows a loading spinner. */
+    private static WebElement waitFor(AppiumDriver driver, By by, int seconds) {
+        long busyEnd = System.currentTimeMillis() + Config.getInt("wait.busySeconds", 120) * 1000L;
+        while (true) {
+            try {
+                return new WebDriverWait(driver, Duration.ofSeconds(seconds))
+                    .ignoring(StaleElementReferenceException.class)
+                    .until(d -> {
+                        for (WebElement e : d.findElements(by)) {
+                            if (e.isDisplayed()) {
+                                return e;
+                            }
+                        }
+                        return null;
+                    });
+            } catch (TimeoutException slow) {
+                if (System.currentTimeMillis() >= busyEnd || !Busy.shown(driver)) {
+                    return null;
+                }
+                LOG.info("Still loading (spinner shown): waiting longer for {}", by);
+            }
+        }
     }
 }
 `);
@@ -1449,12 +1634,14 @@ public abstract class BaseTest {
         log.info("Test class {} starts", getClass().getSimpleName());
         if (sessionPerClass()) {
             DriverManager.start();
+            AppLanguage.apply();
         }
     }
 
     @BeforeMethod(alwaysRun = true)
     public void startApp(Method method) {
         log.info("Test {} starts", method.getName());
+        boolean fresh = true;
         if (sessionPerRun()) {
             if (DriverManager.isRunning()) {
                 DriverManager.resetApp();
@@ -1463,6 +1650,11 @@ public abstract class BaseTest {
             }
         } else if (!sessionPerClass() || !DriverManager.isRunning()) {
             DriverManager.start();
+        } else {
+            fresh = false;   // app.session=class: the app goes on from the previous test (language set in beforeClass)
+        }
+        if (fresh) {
+            AppLanguage.apply();   // framework v9: -Dapp.language (only right after a start: the language list is on the first screen)
         }
     }
 

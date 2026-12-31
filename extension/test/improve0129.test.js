@@ -102,3 +102,20 @@ test('cloud video: each failed test gets the session that started before it (Tes
   const html = require('../src/run/report').buildRunReport({ id: 'r', status: 'failed', tests: [{ className: 'a.B', method: 'c', status: 'FAIL', video: 'https://v.lambdatest.com/a', error: { type: 'x', message: 'y' } }] }, {});
   assert.match(html, /Watch the video of this test/);
 });
+
+test('app language (framework v9): AppLanguage after every app start, languages offered on the Run page', () => {
+  const fsx = require('fs'); const osx = require('os'); const px = require('path');
+  const S = require('../src/generator/standardFramework');
+  assert.strictEqual(S.GENERATOR_VERSION, 9);
+  const r = S.generateStandardFramework({ clientName: 'Demo', clientId: 'demo', javaVersion: 11, app: { androidPackage: 'com.x' }, environments: [{ name: 'uat' }] });
+  const lang = r.files.find((f) => /core\/AppLanguage\.java$/.test(f.path));
+  assert.ok(lang); assert.match(lang.content, /Config\.withPrefix\("language\.option\."\)/); assert.ok(lang.content.includes('replaceAll("' + String.fromCharCode(92, 92) + 'p{M}+", "")'));
+  assert.strictEqual((r.files.find((f) => /BaseTest\.java$/.test(f.path)).content.match(/AppLanguage\.apply\(\);/g) || []).length, 2);
+  assert.match(r.files.find((f) => /config\/uat\.properties$/.test(f.path)).content, /^app\.language=$/m);
+  const root = fsx.mkdtempSync(px.join(osx.tmpdir(), 'lang-'));
+  fsx.mkdirSync(px.join(root, 'src', 'test', 'resources', 'config'), { recursive: true });
+  fsx.writeFileSync(px.join(root, 'src', 'test', 'resources', 'config', 'uat.properties'), 'language.open=accessibilityId:selected language\nlanguage.option.English=text:English\nlanguage.option.Español=text:Español\n');
+  const o = RUN.discoverRunOptions(root, { classes: [] }, { generated: true });
+  assert.deepStrictEqual(o.props.find((p) => p.name === 'app.language').options, ['English', 'Español']);
+  fsx.rmSync(root, { recursive: true, force: true });
+});

@@ -11,7 +11,7 @@ const gen = () => F.generateStandardFramework({ clientName: 'Acme Pay', clientId
 const file = (r, end) => r.files.find((f) => f.path.endsWith(end)).content;
 
 test('framework v8: app.session=run keeps one phone session and resets the app before each test', () => {
-  assert.equal(F.GENERATOR_VERSION, 8);
+  assert.equal(F.GENERATOR_VERSION, 9);
   const r = gen();
   const base = file(r, 'core/BaseTest.java'); const dm = file(r, 'core/DriverManager.java');
   assert.match(base, /protected static boolean sessionPerRun\(\)/);
@@ -59,7 +59,7 @@ test('framework upgrade replaces only framework Java files nobody changed, and r
     assert.equal(fs.readFileSync(path.join(dir, bt), 'utf8'), file(r, 'core/BaseTest.java'));
     assert.equal(fs.readFileSync(path.join(dir, busy), 'utf8'), file(r, 'locators/Busy.java'));
     assert.equal(fs.readFileSync(path.join(dir, cfg), 'utf8'), 'app.session=method\n# my settings\n', 'settings are never touched');
-    assert.equal(F.frameworkVersionOf(dir), 8);
+    assert.equal(F.frameworkVersionOf(dir), 9);
     assert.deepEqual(F.upgradeFramework(dir, gen()).updated, [], 'nothing to do the second time');
     assert.equal(F.frameworkVersionOf(fs.mkdtempSync(path.join(os.tmpdir(), 'maa-none-'))), null, 'not agent-made');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
